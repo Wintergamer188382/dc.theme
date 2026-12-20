@@ -1,0 +1,2239 @@
+// ==UserScript==
+// @name         DigitalCore Theme Studio
+// @namespace    digitalcore-theme-studio
+// @version      1.0
+// @description  Theme studio for digitalcore.club: templates, per-area styling, live preview, undo/redo, element picker, safe import/export
+// @match        https://digitalcore.club/*
+// @match        https://www.digitalcore.club/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_registerMenuCommand
+// @run-at       document-start
+// @noframes
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  /* ====================================================================
+   * 1. CONSTANTS & DATA MODEL
+   * ==================================================================== */
+  const KEY_V1 = 'dcts_presets_v1';          // previous versions (read once, never deleted)
+  const KEY_DATA = 'dcts_data_v2';           // { schema: 2, presets: { name: preset } }
+  const KEY_ACTIVE = 'dcts_active_preset_v1';
+  const KEY_ENABLED = 'dcts_enabled_v1';
+  const KEY_CHRISTMAS = 'dcts_christmas_visible_v1';
+  const KEY_OLD_PROFILE_AUDIO = 'dcts_profile_audio_v1';
+  const KEY_PROFILE_AUDIO_CLEANUP = 'dcts_profile_audio_cleanup_v1';
+  const KEY_POS = 'dcts_window_pos_v1';
+  const STYLE_ID = 'dcts-live-style';
+  const NAV_ENTRY_ID = 'dcts-nav-entry';
+  const LOCKED = 'Default';                  // the untouched site: built in, never editable
+  const SCHEMA = 2;
+  if (GM_getValue(KEY_PROFILE_AUDIO_CLEANUP, false) !== true) {
+    try {
+      GM_setValue(KEY_OLD_PROFILE_AUDIO, '');
+      GM_setValue(KEY_PROFILE_AUDIO_CLEANUP, true);
+    } catch (error) {
+      console.warn('[Theme Studio] Could not clear the old locally stored profile MP3:', error);
+    }
+  }
+
+  // '' on optional colours = derive automatically (or, for semantic colours, keep the site's own)
+  const DEFAULTS = Object.freeze({
+    bg: '#1a1a1a', text: '#e0e0e0', accent: '#3b82f6', link: '#60a5fa',
+    surface: '', surface2: '', border: '', muted: '',
+    success: '', warning: '', error: '', info: '',
+    fontFamily: 'inherit', fontSize: 0, pageWidth: 0,
+    radius: -1,               // -1 = site default
+    panelOpacity: 100, panelBlur: 0,
+    bgImage: '', bgSize: 'cover', bgFixed: true,
+    logoVariant: 'auto',      // auto = match the logo to the theme, site = leave alone
+    accentButtons: false, compactMode: false, themedScrollbars: true, deepTheme: true,
+    sections: {}, customCSS: ''
+  });
+
+  const TEMPLATES = [
+    { name: 'Midnight', v: { bg: '#120a1f', text: '#e9ddf7', accent: '#9b5de5', link: '#c4a6ff' } },
+    { name: 'AMOLED black', v: { bg: '#000000', surface: '#0a0a0a', surface2: '#141414', text: '#e8e8e8', accent: '#00d1b2', link: '#5ad1ff' } },
+    { name: 'Nord', v: { bg: '#2e3440', text: '#d8dee9', accent: '#88c0d0', link: '#81a1c1' } },
+    { name: 'Solarized dark', v: { bg: '#002b36', text: '#93a1a1', accent: '#b58900', link: '#268bd2' } },
+    { name: 'Forest', v: { bg: '#101a14', text: '#d5e6d8', accent: '#4caf7a', link: '#8fd4a8' } },
+    { name: 'Sunset', v: { bg: '#1d1226', text: '#f1e4f0', accent: '#ff7a59', link: '#ffb86b' } },
+    { name: 'Matrix', v: { bg: '#000a00', text: '#00ff41', accent: '#00b82e', link: '#7dff9a', fontFamily: 'Consolas, "Courier New", monospace', radius: 0 } },
+    { name: 'Glass', v: { bg: '#0b1020', text: '#e6ebff', accent: '#5eead4', link: '#93c5fd', panelOpacity: 62, panelBlur: 12, radius: 14,
+      bgImage: 'radial-gradient(1200px 700px at 15% -10%, #24306b 0%, transparent 60%), radial-gradient(900px 600px at 100% 10%, #0f5f5a 0%, transparent 55%)' } },
+    { name: 'Paper (light)', v: { bg: '#f5f1e8', text: '#2b2b2b', accent: '#b5472f', link: '#1d5fa8' } },
+    { name: 'Clean light', v: { bg: '#f4f6fa', text: '#1f2430', accent: '#2563eb', link: '#1d4ed8' } }
+  ];
+  const BUILTIN_PREFIX = '@dcts-builtin:';
+  const builtinKey = (name) => BUILTIN_PREFIX + name;
+  const builtinTemplate = (key) => TEMPLATES.find((t) => builtinKey(t.name) === key);
+  const isBuiltinName = (name) => !!builtinTemplate(name);
+  const presetDisplayName = (name) => builtinTemplate(name) ? builtinTemplate(name).name : name;
+  const presetBaseName = (name) => builtinTemplate(name) ? builtinTemplate(name).name : name;
+  const LEGACY_DRACULA = { bg: '#282a36', text: '#f8f8f2', accent: '#bd93f9', link: '#8be9fd' };
+  const FONT_STACKS = [
+    ['inherit', 'Site default'],
+    ['system-ui, -apple-system, "Segoe UI", sans-serif', 'System UI'],
+    ['Arial, Helvetica, sans-serif', 'Arial'],
+    ['"Segoe UI", Tahoma, sans-serif', 'Segoe UI'],
+    ['Roboto, Arial, sans-serif', 'Roboto'],
+    ['"Helvetica Neue", Helvetica, Arial, sans-serif', 'Helvetica'],
+    ['Verdana, Geneva, sans-serif', 'Verdana'],
+    ['Tahoma, Geneva, sans-serif', 'Tahoma'],
+    ['"Trebuchet MS", sans-serif', 'Trebuchet MS'],
+    ['Inter, "Segoe UI", sans-serif', 'Inter'],
+    ['"Open Sans", Arial, sans-serif', 'Open Sans'],
+    ['"Noto Sans", Arial, sans-serif', 'Noto Sans'],
+    ['Lato, Arial, sans-serif', 'Lato'],
+    ['Montserrat, Arial, sans-serif', 'Montserrat'],
+    ['Georgia, serif', 'Georgia'],
+    ['"Palatino Linotype", "Book Antiqua", Palatino, serif', 'Palatino'],
+    ['Garamond, "Times New Roman", serif', 'Garamond'],
+    ['"Times New Roman", Times, serif', 'Times New Roman'],
+    ['"Courier New", Courier, monospace', 'Courier New'],
+    ['Consolas, "Courier New", monospace', 'Consolas'],
+    ['"Cascadia Code", Consolas, monospace', 'Cascadia Code'],
+    ['"Lucida Console", Monaco, monospace', 'Lucida Console'],
+    ['"Comic Sans MS", cursive', 'Comic Sans MS'],
+    ['Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif', 'Impact'],
+    ['"Franklin Gothic Medium", Arial, sans-serif', 'Franklin Gothic']
+  ];
+  const SOFT_MATRIX_COLORS = { bg: '#07110a', text: '#c6e7ce', accent: '#3fa35b', link: '#88d99d' };
+  const MATRIX_COLORS = TEMPLATES.find((t) => t.name === 'Matrix').v;
+
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+  const uniqueIn = (obj, base) => {
+    let name = base, i = 2;
+    while (Object.prototype.hasOwnProperty.call(obj, name)) name = `${base} (${i++})`;
+    return name;
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  /* ====================================================================
+   * 2. VALUE CLEANING (everything that ends up in CSS goes through here)
+   * ==================================================================== */
+  const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+  const FUNC_COLOR = /^(?:rgba?|hsla?)\(\s*[-\d.%\s,/]+\)$/i;
+  function cleanColor(v) {
+    v = String(v == null ? '' : v).trim();
+    return HEX.test(v) || FUNC_COLOR.test(v) ? v : '';
+  }
+  function cleanFont(v) {
+    v = String(v == null ? '' : v).trim();
+    return v.length <= 200 && /^[\w\s,"'.-]+$/.test(v) ? v : '';
+  }
+  // Only plain https/data-image URLs or gradients; nothing that could break out of the declaration.
+  function cleanBackground(v) {
+    v = String(v == null ? '' : v).trim();
+    if (!v || v.length > 2000) return '';
+    if (/^https:\/\/[^\s"'()<>\\;{}]+$/i.test(v)) return `url("${v}")`;
+    if (/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/=]+$/i.test(v)) return `url("${v}")`;
+    if (/^(?:repeating-)?(?:linear|radial|conic)-gradient\([\w\s#%.,()/+-]+\)(?:\s*,\s*(?:repeating-)?(?:linear|radial|conic)-gradient\([\w\s#%.,()/+-]+\))*$/i.test(v)) return v;
+    return '';
+  }
+  const cssNum = (v, lo, hi, fallback) => { const n = Number(v); return Number.isFinite(n) ? clamp(n, lo, hi) : fallback; };
+  const oneOf = (v, list, fallback) => (list.includes(v) ? v : fallback);
+
+  /* ====================================================================
+   * 3. COLOUR MATHS (OKLab mixing keeps hues clean on coloured themes)
+   * ==================================================================== */
+  function parseHex(h) {
+    const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(String(h || '').trim());
+    if (!m) return null;
+    let x = m[1];
+    if (x.length === 3) x = x.split('').map((c) => c + c).join('');
+    return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16));
+  }
+  const toHex = (rgb) => '#' + rgb.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
+  const toLin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const fromLin = (v) => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+  function toOklab(rgb) {
+    const [r, g, b] = rgb.map(toLin);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  }
+  function fromOklab([L, a, b]) {
+    const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+    const m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+    const s = Math.pow(L - 0.0894841775 * a - 1.291485548 * b, 3);
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s].map((v) => fromLin(clamp(v, 0, 1)));
+  }
+  function mix(a, b, t) {
+    const A = toOklab(parseHex(a) || [0, 0, 0]), B = toOklab(parseHex(b) || [0, 0, 0]);
+    return toHex(fromOklab(A.map((v, i) => v + (B[i] - v) * t)));
+  }
+  function lum(h) {
+    const [r, g, b] = (parseHex(h) || [0, 0, 0]).map(toLin);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const onColor = (bg) => (lum(bg) > 0.179 ? '#111111' : '#ffffff');
+  const contrast = (a, b) => { const x = lum(a) + 0.05, y = lum(b) + 0.05; return Math.max(x, y) / Math.min(x, y); };
+  const isDark = (p) => lum(p.bg) < 0.18;
+
+  function palette(p) {
+    const dark = isDark(p);
+    // On dark themes panels are lifted towards the text colour, on light ones they sit slightly below the page.
+    return {
+      surface: p.surface || mix(p.bg, p.text, dark ? 0.07 : 0.035),
+      surface2: p.surface2 || mix(p.bg, p.text, dark ? 0.13 : 0.08),
+      border: p.border || mix(p.bg, p.text, dark ? 0.22 : 0.18),
+      muted: p.muted || mix(p.text, p.bg, 0.38),
+      onAccent: onColor(p.accent)
+    };
+  }
+
+  /* ====================================================================
+   * 4. SITE AREAS (verified against the saved page where marked ✔)
+   * ====================================================================
+   * box  = elements that get background / border / radius
+   * text = elements that get colour / font (defaults to box)
+   * hideSel / hideLabel = what the Layout tab can hide
+   * allow = which properties the Areas tab offers
+   */
+  const INPUTS = 'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="submit"]):not([type="button"]), select, textarea, .form-control, .input-group-addon';
+  const BUTTONS = '.dc-ui-button:not([class*="bg-success"]):not([class*="bg-warning"]):not([class*="bg-error"]), .btn, .btn-default, .rule-index-button, .rule-link-button, .category-button, .start-view-all-btn, .collection-view-all-btn, .start-news-action, .shoutbox-send, .dc-back-to-top-button';
+  const USERNAMES = '.dc-username, .dc-username-wrap, [class*="user-class"], [class*="user-anim"], .user-glow, .has-custom-username-color';
+  const OWNER_USERNAME = 'wintersobituary';
+  const CHRISTMAS_SELECTORS = ['.dc-christmas-decor', '.dc-christmas-logo-decor'];
+  const EXTRA_SURFACES = ['.panel-body', '.panel-footer', '.start-alive-grid', '.sb-message-column', '.poster-view', '.start-edit-form', '.collection-carousel', '.start-latest-topic-list', '.pv-post-user'];
+  const FEATURED_BANNERS = ['.featured-topic-banner', '.featured-topic-banner--styled'];
+  const ALL = ['backgroundColor', 'color', 'borderColor', 'borderRadius', 'fontFamily', 'fontSize', 'fontWeight'];
+  const HOVER = ['hoverBackgroundColor', 'hoverColor'];
+
+  const SECTIONS = [
+    { id: 'header', group: 'Navigation', label: 'Top header (logo bar)', box: ['header.dc-site-top-shell'], allow: ['backgroundColor', 'color', 'borderColor'], hideLabel: 'Top header (logo, Upload / Events / Donate)' }, // ✔
+    { id: 'menu', group: 'Navigation', label: 'Menu bar', box: ['.header-shell', '.dc-nav-shell'], text: ['.dc-nav-shell .nav a', '.dc-nav-shell .navbar-toggle'], allow: [...ALL, ...HOVER], hideLabel: 'Menu bar' }, // ✔
+    { id: 'menuActive', group: 'Navigation', label: 'Active menu tab', box: ['.dc-nav-shell .nav a.router-link-exact-active', '.dc-nav-shell .nav li.active > a'], allow: ['backgroundColor', 'color', 'borderRadius', 'fontWeight'] }, // ✔
+
+    { id: 'panels', group: 'Content', label: 'Panels & cards', box: ['.panel', '.panel-default', '.box', '.well', '.dc-ui-card', '.dc-panel', '.rule-card', '.rules-index', '.modal-content', '.start-alive-panel', '.start-news-panel', '.start-community-panel', '.start-stats-hero', '.homepage-row-panel', '.poll-box', ...EXTRA_SURFACES], allow: ALL }, // ✔ panel/box/dc-ui-card/rule-card/rules-index + start page panels
+    { id: 'panelHeads', group: 'Content', label: 'Panel headings', box: ['.panel-heading', '.modal-header', '.sb-heading', '.rule-card > header'], allow: ['backgroundColor', 'color', 'borderColor', 'fontFamily', 'fontSize', 'fontWeight'] },
+    { id: 'hero', group: 'Content', label: 'Page title banner', box: ['.dc-page-hero'], text: ['.dc-page-hero', '.dc-page-hero h1', '.dc-page-hero p'], allow: ['backgroundColor', 'color', 'borderColor', 'borderRadius'] }, // ✔
+    { id: 'tiles', group: 'Content', label: 'Tiles (Start page, posters, mobile rows)', box: ['.start-alive-card', '.start-news-item', '.start-stat-card', '.torrent-mobile-card', '.poster-card', '.start-latest-topic'], allow: ['backgroundColor', 'color', 'borderColor', 'borderRadius', ...HOVER] }, // ✔ homepage
+    { id: 'rowHeads', group: 'Content', label: 'Homepage row headings & carousel', box: ['.homepage-row-heading', '.collection-head'], allow: ['backgroundColor', 'color', 'borderColor', 'fontFamily', 'fontSize', 'fontWeight'] }, // ✔ homepage
+    { id: 'headings', group: 'Content', label: 'Headings (h1 – h6)', box: [], text: ['#contentContainer :is(h1, h2, h3, h4, h5, h6)'], allow: ['color', 'fontFamily', 'fontWeight'] }, // ✔ #contentContainer
+    { id: 'bodyText', group: 'Content', label: 'Body text', box: [], text: ['#contentContainer', '.rule-body', '.panel-body'], allow: ['color', 'fontFamily', 'fontSize'] }, // ✔
+    { id: 'badges', group: 'Content', label: 'Small badges / labels', box: ['[data-slot="base"].rounded-sm'], allow: ['borderRadius', 'fontFamily', 'fontWeight'] }, // ✔ e.g. "Community guidelines"
+
+    { id: 'buttons', group: 'Controls', label: 'Buttons', box: [BUTTONS], allow: [...ALL, ...HOVER] }, // ✔
+    { id: 'inputs', group: 'Controls', label: 'Inputs & search box', box: [INPUTS], allow: ['backgroundColor', 'color', 'borderColor', 'borderRadius', 'fontFamily', 'fontSize'] }, // ✔
+
+    { id: 'tableHead', group: 'Data', label: 'Table header row', box: ['thead', 'thead th', '.dc-torrent-table th', '.table th'], allow: ['backgroundColor', 'color', 'borderColor', 'fontFamily', 'fontSize', 'fontWeight'] },
+    { id: 'tableRows', group: 'Data', label: 'Table rows', box: ['.dc-torrent-table td', '.dc-torrent-table tr', '.table td', '.table tr'], allow: ['backgroundColor', 'color', 'borderColor', 'fontFamily', 'fontSize', ...HOVER] },
+    { id: 'torrentNames', group: 'Data', label: 'Torrent titles', box: [], text: ['.torrent-name', '.torrent-title-hover', '.torrent-mobile-name', '.start-alive-copy strong'], allow: ['color', 'fontFamily', 'fontSize', 'fontWeight'] },
+    { id: 'torrentBadges', group: 'Data', label: 'Torrent badges (genre, size, labels)', box: ['.genre-badge', '.torrent-meta-badge', '.label'], allow: ['backgroundColor', 'color', 'borderColor', 'borderRadius', 'fontSize', 'fontWeight'] }, // ✔ homepage
+    { id: 'stats', group: 'Data', label: 'Your stats box (ratio, UL, DL…)', box: ['.status-box'], text: ['.status-box', '.status-box .stat-item'], allow: ALL }, // ✔
+    { id: 'statLabels', group: 'Data', label: 'Stat labels (Ratio:, UL:, DL:…)', box: [], text: ['.stat-label', '.hello-label'], allow: ['color', 'fontFamily', 'fontSize', 'fontWeight'] }, // ✔
+
+    { id: 'shoutbox', group: 'Community', label: 'Shoutbox', box: ['.shoutbox-panel', '.shoutbox-compose'], text: ['.sb-msg', '.sb-message', '.sb-time'], allow: ALL }, // ✔ homepage
+    { id: 'footer', group: 'Page', label: 'Footer', box: ['footer.dc-site-footer'], allow: ['backgroundColor', 'color', 'borderColor', 'fontFamily', 'fontSize'], hideLabel: 'Footer' }, // ✔
+    { id: 'banners', group: 'Page', label: 'Featured banners', box: FEATURED_BANNERS, hideSel: ['.featured-banners'], allow: ['backgroundColor', 'color', 'borderColor', 'borderRadius'], hideLabel: 'Featured banners' },
+    { id: 'donate', group: 'Page', label: 'Donation bar', box: ['.donatebar'], allow: ['backgroundColor', 'color'], hideLabel: 'Donation bar' }, // ✔
+    { id: 'decor', group: 'Page', label: 'Christmas decorations', box: [], hideSel: CHRISTMAS_SELECTORS, allow: [] }, // migrated to a global toggle
+  ];
+  const SECTION_GROUPS = ['Navigation', 'Content', 'Controls', 'Data', 'Community', 'Page'];
+  const SECTION_BY_ID = Object.fromEntries(SECTIONS.map((s) => [s.id, s]));
+
+  const PROPS = {
+    backgroundColor: { label: 'Background', type: 'color', where: 'box' },
+    color: { label: 'Text colour', type: 'color', where: 'text' },
+    borderColor: { label: 'Border colour', type: 'color', where: 'box' },
+    borderRadius: { label: 'Corner radius (px)', type: 'number', min: 0, max: 100, where: 'box' },
+    fontFamily: { label: 'Font', type: 'text', where: 'text' },
+    fontSize: { label: 'Font size (px)', type: 'number', min: 6, max: 72, where: 'text' },
+    fontWeight: { label: 'Font weight', type: 'select', options: ['300', '400', '500', '600', '700', '800'], where: 'text' },
+    hoverBackgroundColor: { label: 'Background on hover', type: 'color', where: 'box' },
+    hoverColor: { label: 'Text colour on hover', type: 'color', where: 'text' }
+  };
+
+  /* ====================================================================
+   * 5. PRESET NORMALISING / MIGRATION
+   * ==================================================================== */
+  function cleanSections(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [id, vals] of Object.entries(raw)) {
+      const def = SECTION_BY_ID[id];
+      if (!def || !vals || typeof vals !== 'object') continue;
+      const s = {};
+      for (const key of def.allow) {
+        if (!(key in vals)) continue;
+        const spec = PROPS[key], v = vals[key];
+        if (spec.type === 'color') { const c = cleanColor(v); if (c) s[key] = c; }
+        else if (spec.type === 'text') { const f = cleanFont(v); if (f) s[key] = f; }
+        else if (spec.type === 'number') s[key] = cssNum(v, spec.min, spec.max, spec.min);
+        else if (spec.options.includes(String(v))) s[key] = String(v);
+      }
+      if (vals.hide === true && (def.hideLabel || def.hideSel)) s.hide = true;
+      if (Object.keys(s).length) out[id] = s;
+    }
+    return out;
+  }
+
+  // Turns anything (old versions, imports, hand edits) into a complete, valid preset.
+  function normalize(raw) {
+    const r = Object.assign({}, raw || {});
+    // --- v3/v4 migrations -------------------------------------------------
+    const OLD_HIDE = { hideHeader: 'header', hideNav: 'menu', hideFooter: 'footer', hideBanners: 'banners', hideDonate: 'donate', hideDecor: 'decor' };
+    r.sections = Object.assign({}, r.sections);
+    for (const [k, id] of Object.entries(OLD_HIDE)) if (r[k]) r.sections[id] = Object.assign({}, r.sections[id], { hide: true });
+    let migratedCSS = '';
+    if (Array.isArray(r.overrides)) {
+      migratedCSS = r.overrides.filter((o) => o && o.enabled !== false && o.selector && !/[{};<>]/.test(o.selector)).map((o) => {
+        const p = o.props || {}, d = [];
+        if (cleanColor(p.color)) d.push(`color: ${p.color}`);
+        if (cleanColor(p.backgroundColor)) d.push(`background-color: ${p.backgroundColor}`, 'background-image: none');
+        if (cleanColor(p.borderColor)) d.push(`border-color: ${p.borderColor}`);
+        if (cleanFont(p.fontFamily)) d.push(`font-family: ${p.fontFamily}`);
+        if (p.fontSize) d.push(`font-size: ${cssNum(p.fontSize, 6, 72, 14)}px`);
+        if (p.borderRadius != null) d.push(`border-radius: ${cssNum(p.borderRadius, 0, 100, 0)}px`);
+        if (p.hide) d.push('display: none');
+        return d.length ? `${o.selector} { ${d.map((x) => x + ' !important').join('; ')}; }\n` : '';
+      }).join('');
+    }
+    // --- field by field -----------------------------------------------------
+    const d = DEFAULTS, p = {};
+    p.bg = cleanColor(r.bg) || d.bg;
+    p.text = cleanColor(r.text) || d.text;
+    p.accent = cleanColor(r.accent) || d.accent;
+    p.link = cleanColor(r.link) || d.link;
+    ['surface', 'surface2', 'border', 'muted', 'success', 'warning', 'error', 'info'].forEach((k) => { p[k] = cleanColor(r[k]); });
+    p.fontFamily = cleanFont(r.fontFamily) || 'inherit';
+    p.fontSize = cssNum(r.fontSize, 0, 32, 0);
+    p.pageWidth = cssNum(r.pageWidth, 0, 4000, 0);
+    p.radius = r.radius === undefined ? -1 : cssNum(r.radius, -1, 40, -1);
+    p.panelOpacity = r.panelOpacity === undefined ? 100 : cssNum(r.panelOpacity, 20, 100, 100);
+    p.panelBlur = cssNum(r.panelBlur, 0, 40, 0);
+    p.bgImage = r.bgImage ? (cleanBackground(r.bgImage) ? String(r.bgImage).trim() : '') : '';
+    p.bgSize = oneOf(r.bgSize, ['cover', 'contain', 'auto'], 'cover');
+    p.bgFixed = r.bgFixed !== false;
+    p.logoVariant = oneOf(r.logoVariant, ['auto', 'site'], 'auto');
+    p.accentButtons = r.accentButtons === true;
+    p.compactMode = r.compactMode === true;
+    p.themedScrollbars = r.themedScrollbars !== false;
+    p.deepTheme = r.deepTheme !== false;
+    p.sections = cleanSections(r.sections);
+    p.customCSS = typeof r.customCSS === 'string' ? r.customCSS.slice(0, 100000) : '';
+    if (migratedCSS) p.customCSS = (p.customCSS ? p.customCSS + '\n' : '') + '/* migrated from the old element picker */\n' + migratedCSS;
+    return p;
+  }
+
+  // Things worth a warning before importing someone else's preset.
+  function risks(p) {
+    const out = [];
+    const css = p.customCSS || '';
+    if (/@import|url\s*\(/i.test(css)) out.push('its custom CSS can load remote files (this lets a third party see when you visit)');
+    if (/display\s*:\s*none/i.test(css)) out.push('its custom CSS hides parts of the page');
+    if (p.bgImage && /^https?:/i.test(p.bgImage)) out.push('its background image loads from the internet');
+    return out;
+  }
+
+  /* ====================================================================
+   * 6. STORAGE
+   * ==================================================================== */
+  const readJSON = (key, fallback) => {
+    try { const v = JSON.parse(GM_getValue(key, 'null')); return v == null ? fallback : v; } catch (e) { return fallback; }
+  };
+
+  function loadPresets() {
+    const out = { [LOCKED]: clone(DEFAULTS) };
+    TEMPLATES.forEach((template) => { out[builtinKey(template.name)] = normalize(template.v); });
+    let stored = readJSON(KEY_DATA, null);
+    let migrated = null, firstRun = false, migratedMatrix = false, migratedDracula = false;
+
+    if (!stored || typeof stored !== 'object' || typeof stored.presets !== 'object') {
+      // First run of v5: carry over everything saved by older versions.
+      const old = readJSON(KEY_V1, {});
+      stored = { schema: SCHEMA, presets: (old && typeof old === 'object' && !Array.isArray(old)) ? old : {} };
+      firstRun = true;
+    }
+    for (const [name, raw] of Object.entries(stored.presets || {})) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (name === LOCKED) {
+        // Older versions let you edit "Default": keep that work under a new name.
+        const n = normalize(raw);
+        if (Object.keys(DEFAULTS).some((k) => !same(n[k], DEFAULTS[k]))) { migrated = uniqueIn(out, 'My theme'); out[migrated] = n; }
+        continue;
+      }
+      const preset = normalize(raw);
+      if (name === 'Dracula' && same(preset, normalize(LEGACY_DRACULA))) {
+        migratedDracula = true;
+        continue;
+      }
+      // Restore only the softened stock Matrix palette; preserve any user-adjusted colors.
+      if (name === 'Matrix' && Object.keys(SOFT_MATRIX_COLORS).every((key) => String(raw[key]).toLowerCase() === SOFT_MATRIX_COLORS[key])) {
+        Object.keys(SOFT_MATRIX_COLORS).forEach((key) => { preset[key] = MATRIX_COLORS[key]; });
+        migratedMatrix = true;
+      }
+      out[name] = preset;
+    }
+    return { presets: out, migrated, firstRun, migratedMatrix, migratedDracula };
+  }
+
+  let { presets, migrated, firstRun, migratedMatrix, migratedDracula } = loadPresets();
+  let activeName = GM_getValue(KEY_ACTIVE, LOCKED);
+  let enabled = GM_getValue(KEY_ENABLED, true) !== false;
+  if (migrated && activeName === LOCKED) activeName = migrated;
+  if (migratedDracula && activeName === 'Dracula') activeName = builtinKey('Nord');
+  if (!presets[activeName]) activeName = LOCKED;
+  const storedChristmasVisible = GM_getValue(KEY_CHRISTMAS, null);
+  let christmasVisible = storedChristmasVisible == null
+    ? !((presets[activeName].sections || {}).decor || {}).hide
+    : storedChristmasVisible !== false;
+  if (storedChristmasVisible == null) GM_setValue(KEY_CHRISTMAS, christmasVisible);
+
+  function persist() {
+    const toStore = Object.assign({}, presets);
+    delete toStore[LOCKED];
+    Object.keys(toStore).filter(isBuiltinName).forEach((name) => delete toStore[name]);
+    GM_setValue(KEY_DATA, JSON.stringify({ schema: SCHEMA, presets: toStore }));
+  }
+  if (firstRun || migrated || migratedMatrix || migratedDracula) {
+    persist();
+    if (firstRun || migrated || migratedDracula) GM_setValue(KEY_ACTIVE, activeName);
+  }
+
+  // Working copy: every edit goes here and previews live; Save copies it into `presets`.
+  let draft = null, dirty = false, comparing = false;
+  let undoStack = [], redoStack = [];
+  const isDefault = () => activeName === LOCKED;
+  const isLocked = () => isDefault() || isBuiltinName(activeName);
+  const cur = () => draft;
+  function loadDraft() { draft = clone(presets[activeName]); dirty = false; undoStack = []; redoStack = []; }
+  loadDraft();
+
+  /* ====================================================================
+   * 7. CSS GENERATION
+   * ====================================================================
+   * The site is a Nuxt UI app: classes such as bg-default / bg-elevated / text-default / ring-default
+   * resolve to --ui-* variables, so overriding those re-themes everything built with them.
+   * The site also has its own light / dark / dark-lite switch (html[data-ui-mode], html.light/.dark),
+   * so the variables are set on every one of those root selectors.
+   * Older "legacy" classes (panel, box, table …) are styled explicitly below.
+   */
+  const ROOT_SEL = ':root, html, html.light, html.dark, html[data-ui-mode]';
+  const WRAP = (sels) => `html:not(#dcts-s) body :is(${sels.join(', ')})`; // :not(#id) = specificity bump so area rules beat the global ones
+  const imp = (arr) => arr.map((d) => d + ' !important').join('; ');
+  const LINK_EXCLUDE = `.dc-ui-button, .btn, .sceditor-button, ${USERNAMES}, .dc-logo-link, .donatebar, .start-alive-card, .rule-index-button, .rule-link-button`;
+
+  function sectionCSS(def, v) {
+    if (!v || def.id === 'decor') return '';
+    const box = [], txt = [], hoverBox = [], hoverTxt = [];
+    if (v.backgroundColor) box.push(`background-color: ${v.backgroundColor}`, 'background-image: none');
+    if (v.borderColor) box.push(`border-color: ${v.borderColor}`);
+    if (v.borderRadius != null) box.push(`border-radius: ${Number(v.borderRadius)}px`);
+    if (v.color) txt.push(`color: ${v.color}`);
+    if (v.fontFamily) txt.push(`font-family: ${v.fontFamily}`);
+    if (v.fontSize) txt.push(`font-size: ${Number(v.fontSize)}px`);
+    if (v.fontWeight) txt.push(`font-weight: ${v.fontWeight}`);
+    if (v.hoverBackgroundColor) hoverBox.push(`background-color: ${v.hoverBackgroundColor}`, 'background-image: none');
+    if (v.hoverColor) hoverTxt.push(`color: ${v.hoverColor}`);
+    const textSel = def.text || def.box;
+    let out = '';
+    if (box.length && def.box.length) out += `${WRAP(def.box)} { ${imp(box)}; }\n`;
+    if (txt.length && textSel.length) out += `${WRAP(textSel)} { ${imp(txt)}; }\n`;
+    if (hoverBox.length && def.box.length) out += `${WRAP(def.box)}:hover { ${imp(hoverBox)}; }\n`;
+    if (hoverTxt.length && textSel.length) out += `${WRAP(textSel)}:hover { ${imp(hoverTxt)}; }\n`;
+    const hs = def.hideSel || def.box;
+    if (v.hide && hs.length) out += `${hs.join(', ')} { display: none !important; }\n`;
+    return out;
+  }
+
+  function buildCSS(p) {
+    const c = palette(p);
+    const dark = isDark(p);
+    const buttonAccent = mix(p.accent, p.bg, dark ? 0.25 : 0.1);
+    const infoColor = p.info || p.accent;
+    const infoSurface = mix(c.surface2, infoColor, dark ? 0.2 : 0.1);
+    const infoText = contrast(p.text, infoSurface) >= 4.5 ? p.text : onColor(infoSurface);
+    const css = [];
+    const surfaceBlend = p.panelOpacity < 100 ? `color-mix(in srgb, ${c.surface} ${p.panelOpacity}%, transparent)` : c.surface;
+    const bgImage = cleanBackground(p.bgImage);
+    const semantic = ['success', 'warning', 'error', 'info'].filter((k) => p[k]).map((k) => `  --ui-${k}: ${p[k]} !important;`).join('\n');
+
+    css.push(`
+${ROOT_SEL} {
+  color-scheme: ${dark ? 'dark' : 'light'} !important;
+  --dcts-bg: ${p.bg}; --dcts-surface: ${surfaceBlend}; --dcts-surface-solid: ${c.surface}; --dcts-surface2: ${c.surface2};
+  --dcts-border: ${c.border}; --dcts-text: ${p.text}; --dcts-muted: ${c.muted};
+  --dcts-accent: ${p.accent}; --dcts-on-accent: ${c.onAccent}; --dcts-link: ${p.link};
+  --dcts-button-accent: ${buttonAccent}; --dcts-on-button-accent: ${onColor(buttonAccent)};
+  --dcts-info-surface: ${infoSurface};
+  --dcts-info-border: ${mix(c.border, infoColor, 0.45)};
+  --dcts-info-text: ${infoText};
+  --dcts-surface3: ${mix(c.surface2, p.text, 0.1)}; --dcts-sunk: ${mix(p.bg, '#000000', dark ? 0.4 : 0.05)}; --dcts-page-fill: ${bgImage ? 'transparent' : p.bg};
+  --ui-bg: ${p.bg} !important;
+  --ui-bg-muted: ${c.surface} !important;
+  --ui-bg-elevated: ${c.surface2} !important;
+  --ui-bg-accented: ${mix(c.surface2, p.text, 0.1)} !important;
+  --ui-bg-inverted: ${p.text} !important;
+  --ui-border: ${c.border} !important;
+  --ui-border-muted: ${mix(p.bg, p.text, 0.12)} !important;
+  --ui-border-accented: ${mix(p.bg, p.text, 0.3)} !important;
+  --ui-border-inverted: ${p.text} !important;
+  --ui-text: ${p.text} !important;
+  --ui-text-highlighted: ${p.text} !important;
+  --ui-text-toned: ${mix(p.text, p.bg, 0.2)} !important;
+  --ui-text-muted: ${c.muted} !important;
+  --ui-text-dimmed: ${mix(p.text, p.bg, 0.55)} !important;
+  --ui-text-inverted: ${c.onAccent} !important;
+  --ui-primary: ${p.accent} !important;
+${p.radius >= 0 ? `  --ui-radius: ${Number(p.radius)}px !important;` : ''}
+${semantic}
+}
+
+html, body, .dc-app-shell { background-color: var(--dcts-bg) !important; color: var(--dcts-text) !important; }
+${bgImage ? `html body { background-image: ${bgImage} !important; background-size: ${p.bgSize} !important; background-position: center top !important; background-repeat: ${p.bgSize === 'auto' ? 'repeat' : 'no-repeat'} !important; background-attachment: ${p.bgFixed ? 'fixed' : 'scroll'} !important; }
+.dc-app-shell { background-color: transparent !important; }` : ''}
+${p.fontSize > 0 ? `html, body { font-size: ${Number(p.fontSize)}px !important; }` : ''}
+${p.fontFamily && p.fontFamily !== 'inherit' ? `html body, input, select, textarea, button { font-family: ${p.fontFamily} !important; }` : ''}
+${p.pageWidth > 0 ? `.dc-app-shell > .container { max-width: ${Number(p.pageWidth)}px !important; width: 100% !important; }` : ''}
+${p.themedScrollbars ? `html { scrollbar-color: ${mix(p.bg, p.text, 0.3)} ${p.bg}; }` : ''}
+
+/* ---- surfaces ---- */
+.panel, .panel-default, .box, .well, .modal-content, .dropdown-menu, [role="dialog"],
+.list-group-item:not([class*="list-group-item-"]),
+.start-alive-card, .start-news-item, .start-stat-card, .torrent-mobile-card, .poster-card,
+${EXTRA_SURFACES.join(', ')},
+.dc-ui-card, .dc-panel, .rule-card, .rules-index, .dc-page-hero, .homepage-row-panel,
+.dc-site-top-shell, .header-shell, .dc-nav-shell {
+  background-color: var(--dcts-surface) !important;
+  border-color: var(--dcts-border) !important;
+${p.panelBlur > 0 ? `  backdrop-filter: blur(${Number(p.panelBlur)}px) !important; -webkit-backdrop-filter: blur(${Number(p.panelBlur)}px) !important;` : ''}
+}
+.panel, .panel-default, .box, .well, .modal-content, .dropdown-menu, [role="dialog"],
+.start-alive-card, .start-news-item, .start-stat-card, .torrent-mobile-card,
+${EXTRA_SURFACES.join(', ')},
+.dc-ui-card, .dc-panel, .rule-card, .rules-index, .dc-page-hero, .homepage-row-panel,
+.dc-site-top-shell, .header-shell, .dc-nav-shell, .status-box {
+  background-image: none !important;
+}
+${p.radius >= 0 ? `.panel, .panel-default, .box, .well, .modal-content, .dropdown-menu, .dc-ui-card, .dc-panel, .rule-card, .rules-index, .dc-page-hero, .start-alive-card, .start-news-item, .start-stat-card, .torrent-mobile-card, .poster-card, .form-control, .dc-ui-button, .btn, .rule-index-button { border-radius: ${Number(p.radius)}px !important; }` : ''}
+/* a panel inside a panel stays solid so glass effects do not stack up */
+.dc-panel .box, .dc-panel .panel, .dc-ui-card .dc-ui-card, .rule-card .box { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.dc-page-hero { background-image: none !important; }
+.start-alive-card { color: var(--dcts-text) !important; }
+.rule-index-button, .rule-link-button {
+  background-color: var(--dcts-surface2) !important; color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+.start-alive-meta, .text-muted, .text-small, small, .hello-label, .stat-label { color: var(--dcts-muted) !important; }
+hr { border-color: var(--dcts-border) !important; }
+
+/* ---- tables ---- */
+.dc-torrent-table, .dc-torrent-table-wrap, .table { border-color: var(--dcts-border) !important; }
+.dc-torrent-table td, .dc-torrent-table tr, .table td, .table tr { background-color: transparent !important; border-color: var(--dcts-border) !important; }
+.dc-torrent-table tbody tr:hover td, .table tbody tr:hover td { background-color: var(--dcts-surface2) !important; }
+
+/* ---- headings / table heads ---- */
+.panel-heading, .modal-header, .sb-heading, .homepage-row-heading, .collection-head, thead, thead th, .dc-torrent-table th, .table th, .rule-card > header {
+  background-color: var(--dcts-surface2) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+
+/* ---- form controls ---- */
+${INPUTS}, .shoutbox-compose .shoutbox-input {
+  background-color: var(--dcts-surface-solid) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+input::placeholder, textarea::placeholder { color: var(--dcts-muted) !important; opacity: 1; }
+input[type="checkbox"], input[type="radio"], input[type="range"], progress { accent-color: var(--dcts-accent); }
+
+/* ---- navigation ---- */
+.dc-nav-shell, .dc-nav-shell .nav a, .dc-nav-shell .navbar-toggle { color: var(--dcts-text) !important; }
+.dc-nav-shell .navbar-toggle .icon-bar { background-color: var(--dcts-text) !important; }
+.dc-nav-shell .nav a:hover { background-color: var(--dcts-surface2) !important; }
+.dc-nav-shell .nav a.router-link-exact-active, .dc-nav-shell .nav li.active > a {
+  background-color: var(--dcts-accent) !important; color: var(--dcts-on-accent) !important;
+}
+
+/* ---- header actions ---- */
+.dc-top-upload-button, .dc-top-actions .dc-ui-button {
+  background-color: var(--dcts-surface3) !important; background-image: none !important;
+  border-color: var(--dcts-surface3) !important; color: var(--dcts-text) !important;
+}
+.dc-top-upload-button:hover, .dc-top-actions .dc-ui-button:hover { filter: brightness(1.08); }
+
+/* ---- info alerts ---- */
+.alert-info, .pv-alert-info {
+  background-color: var(--dcts-info-surface) !important; background-image: none !important;
+  color: var(--dcts-info-text) !important; border-color: var(--dcts-info-border) !important;
+}
+
+/* ---- featured banners ---- */
+${FEATURED_BANNERS.join(', ')} {
+  background-color: var(--dcts-surface2) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+${FEATURED_BANNERS.map((selector) => `${selector} a`).join(', ')} { color: var(--dcts-link) !important; }
+
+/* ---- forum editor ---- */
+.sceditor-container, .sceditor-toolbar {
+  background-color: var(--dcts-surface) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+.sceditor-group { border-color: var(--dcts-border) !important; }
+.sceditor-button { color: var(--dcts-text) !important; }
+.sceditor-button:hover, .sceditor-button.active {
+  background-color: var(--dcts-surface2) !important; border-color: var(--dcts-border) !important;
+}
+
+/* ---- links: :where() keeps the exclusions at zero specificity so nav / button rules still win ---- */
+html body a:where(:not(${LINK_EXCLUDE})),
+html body a:where(:not(${LINK_EXCLUDE})):visited { color: var(--dcts-link) !important; }
+
+/* ---- accent ---- */
+.btn-primary, .dc-ui-button[class~="bg-primary"] {
+  background-color: var(--dcts-button-accent) !important; background-image: none !important; border-color: var(--dcts-button-accent) !important;
+  color: var(--dcts-on-button-accent) !important;
+}
+.label-primary, .progress-bar, .daily-bonus-progress > span, .donatebar-fill::-webkit-progress-value {
+  background-color: var(--dcts-accent) !important; border-color: var(--dcts-accent) !important; color: var(--dcts-on-accent) !important;
+}
+.donatebar-fill::-moz-progress-bar { background-color: var(--dcts-accent) !important; }
+::selection { background: var(--dcts-accent); color: var(--dcts-on-accent); }
+`);
+
+    if (p.logoVariant === 'auto') {
+      // The site shows a different logo file for light and dark mode; force the one that suits this theme.
+      css.push(dark
+        ? `.dc-logo-img--light { display: none !important; } .dc-logo-img--dark { display: block !important; }`
+        : `.dc-logo-img--dark { display: none !important; } .dc-logo-img--light { display: block !important; }`);
+    }
+
+    if (p.accentButtons) {
+      css.push(`
+${BUTTONS}, input[type="submit"], input[type="button"] {
+  background-color: var(--dcts-button-accent) !important; background-image: none !important;
+  border-color: var(--dcts-button-accent) !important; color: var(--dcts-on-button-accent) !important;
+}
+.dc-ui-button:hover, .btn:hover { filter: brightness(1.12); }
+`);
+    }
+
+    if (p.compactMode) {
+      css.push(`
+body { line-height: 1.3 !important; }
+.panel-body, .box, .dc-ui-card-body { padding: 6px 8px !important; }
+.list-group-item { padding: 3px 8px !important; }
+.dc-torrent-table td, .dc-torrent-table th, .table td, .table th { padding-top: 2px !important; padding-bottom: 2px !important; }
+`);
+    }
+
+    if (p.deepTheme) css.push(deepCSS());
+    SECTIONS.forEach((def) => { const s = sectionCSS(def, (p.sections || {})[def.id]); if (s) css.push(s); });
+    css.push(p.customCSS || '');
+    css.push(`${WRAP([USERNAMES])} {
+  color: var(--dcts-site-user-color, inherit) !important;
+  font-family: var(--dcts-site-user-font-family, inherit) !important;
+  font-size: var(--dcts-site-user-font-size, inherit) !important;
+  font-weight: var(--dcts-site-user-font-weight, inherit) !important;
+  font-style: var(--dcts-site-user-font-style, inherit) !important;
+  line-height: var(--dcts-site-user-line-height, inherit) !important;
+}`);
+    return css.join('\n');
+  }
+
+  /* ====================================================================
+   * 8. APPLYING THE THEME
+   * ==================================================================== */
+  const active = () => enabled && !isDefault() && !comparing;
+  function ensureStyleTag() {
+    let tag = document.getElementById(STYLE_ID);
+    if (!tag) { tag = document.createElement('style'); tag.id = STYLE_ID; document.documentElement.appendChild(tag); }
+    return tag;
+  }
+  let lastCSS = null;
+  let lastActive = active();
+  function applyTheme() {
+    const nowActive = active(), useDeep = deepWanted();
+    if (nowActive && !lastActive) deep.userStylesScanned = false;
+    lastActive = nowActive;
+    if (!useDeep) deep.scanned = false;
+    const globalCSS = christmasVisible ? '' : `html body ${CHRISTMAS_SELECTORS.join(', html body ')} { display: none !important; }`;
+    const css = [nowActive ? buildCSS(draft) : '', globalCSS].filter(Boolean).join('\n');
+    const tag = ensureStyleTag();
+    if (css !== lastCSS || tag.textContent !== css) { tag.textContent = css; lastCSS = css; }
+    syncEditorFrames();
+    if ((useDeep && !deep.scanned) || (nowActive && !deep.userStylesScanned)) scheduleScan(true);
+  }
+  let applyQueued = false, applyFrame = 0, lastThemeApply = -Infinity;
+  function applyThemeSoon(force = false) {
+    if (force) {
+      if (applyQueued) cancelAnimationFrame(applyFrame);
+      applyQueued = false;
+      lastThemeApply = performance.now();
+      applyTheme();
+      return;
+    }
+    if (applyQueued) return;
+    applyQueued = true;
+    const paint = (time) => {
+      if (time - lastThemeApply < 33) { applyFrame = requestAnimationFrame(paint); return; }
+      applyQueued = false;
+      lastThemeApply = time;
+      applyTheme();
+    };
+    applyFrame = requestAnimationFrame(paint);
+  }
+
+
+  /* ====================================================================
+   * 7b. AUTO-THEMING OF LEFTOVER PARTS
+   * ====================================================================
+   * The site's own stylesheets colour many elements directly (start-page panels, shoutbox rows,
+   * badges, poll bars …). Instead of guessing class names, this reads each element's real colours
+   * with the theme switched off for a moment, works out what role it plays (page, panel, raised,
+   * overlay, text, muted text, border) relative to the site's own page colour, and tags it with a
+   * data attribute. CSS rules then point each tag at your theme colours. Saturated colours (brand
+   * buttons, status badges, rank names, ratings) are left alone, as is anything over an image.
+   */
+  const SAT = 0.065;                                  // OKLab chroma above which a colour counts as "brand/status"
+  const NT = '*, *::before, *::after { transition: none !important; }'; // stops fades while we sample / restore
+  const SKIP_SUBTREE = '.poster-overlay, .dc-christmas-decor, .dc-christmas-logo-decor, .dc-ambient, .dc-logo-link, [data-slot="viewport"], #dcts-host, #dcts-profile-music';
+  const KEEP_SEMANTIC_GRADIENTS = '[class*="success"], [class*="warning"], [class*="error"], [class*="danger"], [class*="info"], [class*="badge-"], [class*="-badge "], [class$="-badge"], .label, .daily-bonus-status-item, .rating-star, .progress, .progress-meter';
+  const EDITOR_FRAME_SELECTOR = 'iframe[title="Visual BBCode editor"], .sceditor-container iframe';
+  const EDITOR_FRAME_STYLE_ID = 'dcts-editor-theme-style';
+  const editorFrames = new WeakSet();
+  const sandboxedEditorFrames = new WeakSet();
+  const editorSourceFields = new WeakSet();
+  const sandboxedEditorTouched = new WeakSet();
+  const warnedEditorFrames = new WeakSet();
+  const pendingSandboxedFrames = new Set();
+  let sandboxedFrameSyncTimer = 0;
+  const SKIP_TAGS = /^(?:script|style|noscript|svg|link|meta|template|img|video|canvas|picture|iframe|br|hr|source)$/i;
+  const KEEP_TEXT = USERNAMES;
+  const USERNAME_STYLE_PROPS = [
+    ['color', '--dcts-site-user-color'], ['fontFamily', '--dcts-site-user-font-family'],
+    ['fontSize', '--dcts-site-user-font-size'], ['fontWeight', '--dcts-site-user-font-weight'],
+    ['fontStyle', '--dcts-site-user-font-style'], ['lineHeight', '--dcts-site-user-line-height']
+  ];
+  const deep = { L0: 0.15, scanned: false, userStylesScanned: false, timer: 0, lastRun: 0, full: false, pending: new Set(), stats: { elements: 0, bg: 0, fg: 0, bd: 0 } };
+  const deepWanted = () => enabled && !isDefault() && !!draft.deepTheme;
+
+  function parseCSSColor(str) {
+    const s = String(str || '').trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    const parts = (inner) => inner.split(/[\s,/]+/).filter(Boolean);
+    const val = (t, pct) => (t === undefined ? NaN : t.endsWith('%') ? parseFloat(t) / 100 * pct : parseFloat(t));
+    const done = (r, g, b, a) => ([r, g, b, a].every(Number.isFinite) ? { r, g, b, a } : null);
+    let m = /^rgba?\((.+)\)$/.exec(s);
+    if (m) { const t = parts(m[1]); return done(val(t[0], 255), val(t[1], 255), val(t[2], 255), t.length > 3 ? val(t[3], 1) : 1); }
+    m = /^color\(\s*(?:srgb|display-p3)\s+(.+)\)$/.exec(s);
+    if (m) { const t = parts(m[1]); return done(val(t[0], 1) * 255, val(t[1], 1) * 255, val(t[2], 1) * 255, t.length > 3 ? val(t[3], 1) : 1); }
+    m = /^oklab\((.+)\)$/.exec(s);
+    if (m) {
+      const t = parts(m[1]), L = val(t[0], 1), a = val(t[1], 0.4), b = val(t[2], 0.4);
+      if (![L, a, b].every(Number.isFinite)) return null;
+      const [r, g, bl] = fromOklab([L, a, b]);
+      return done(r, g, bl, t.length > 3 ? val(t[3], 1) : 1);
+    }
+    m = /^oklch\((.+)\)$/.exec(s);
+    if (m) {
+      const t = parts(m[1]), L = val(t[0], 1), C = val(t[1], 0.4), H = parseFloat(t[2]) * Math.PI / 180;
+      if (![L, C, H].every(Number.isFinite)) return null;
+      const [r, g, bl] = fromOklab([L, C * Math.cos(H), C * Math.sin(H)]);
+      return done(r, g, bl, t.length > 3 ? val(t[3], 1) : 1);
+    }
+    return null;
+  }
+  const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
+  const labOf = (c) => toOklab([clamp(c.r, 0, 255), clamp(c.g, 0, 255), clamp(c.b, 0, 255)]);
+  const chromaOf = (c) => { const l = labOf(c); return Math.hypot(l[1], l[2]); };
+  const hexOfC = (c) => toHex([c.r, c.g, c.b]);
+  function neutralGradientColor(image, backdrop) {
+    const matches = image.match(/(?:rgba?|oklab|oklch|color)\([^)]*\)/g) || [];
+    const colors = matches.map(parseCSSColor);
+    if (!colors.length || colors.some((c) => !c)) return null;
+    const visible = colors.filter((c) => c.a > 0.02).map((c) => over(c, backdrop));
+    if (!visible.length || visible.some((c) => chromaOf(c) > SAT)) return null;
+    return {
+      r: visible.reduce((n, c) => n + c.r, 0) / visible.length,
+      g: visible.reduce((n, c) => n + c.g, 0) / visible.length,
+      b: visible.reduce((n, c) => n + c.b, 0) / visible.length,
+      a: 1
+    };
+  }
+
+  function bucketFor(L) {
+    const d = L - deep.L0;
+    if (deep.L0 < 0.5 && d < -0.025) return 'sunk';   // inset areas darker than the page (inputs, wells)
+    const a = Math.abs(d);
+    return a < 0.025 ? 'page' : a < 0.075 ? 's1' : a < 0.15 ? 's2' : 's3';
+  }
+  // The colour behind `el` (and whether a strong brand colour sits behind it), measured from its ancestors.
+  function ctxAbove(el) {
+    const chain = [];
+    for (let p = el; p; p = p.parentElement) {
+      const c = parseCSSColor(getComputedStyle(p).backgroundColor);
+      if (c && c.a > 0.02) { chain.push(c); if (c.a >= 0.99) break; }
+    }
+    let eff = { r: 255, g: 255, b: 255, a: 1 }, sat = false;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      eff = over(chain[i], eff);
+      if (chain[i].a >= 0.99) sat = chromaOf(chain[i]) > SAT; else if (chain[i].a >= 0.5 && chromaOf(chain[i]) > SAT) sat = true;
+    }
+    return { c: eff, sat };
+  }
+  function hasText(el) {
+    for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.nodeValue.trim()) return true;
+    return /^(?:input|textarea|select)$/i.test(el.tagName);
+  }
+  function cacheUsernameStyle(el, style) {
+    if (!el.matches(USERNAMES)) return;
+    for (const [property, variable] of USERNAME_STYLE_PROPS) {
+      const value = style[property];
+      if (value && el.style.getPropertyValue(variable) !== value) el.style.setProperty(variable, value);
+    }
+  }
+  function captureUsernameStyles(el) {
+    if (SKIP_TAGS.test(el.tagName) || el.matches(SKIP_SUBTREE)) return;
+    cacheUsernameStyle(el, getComputedStyle(el));
+    for (let child = el.firstElementChild; child; child = child.nextElementSibling) captureUsernameStyles(child);
+  }
+  function visit(el, ctx, out) {
+    if (SKIP_TAGS.test(el.tagName) || el.matches(SKIP_SUBTREE)) return;
+    out.elements++;
+    const cs = getComputedStyle(el);
+    cacheUsernameStyle(el, cs);
+    const img = cs.backgroundImage || 'none';
+    const hasUrl = img.indexOf('url(') !== -1;
+    const hasGradient = img.indexOf('gradient(') !== -1;
+    const masked = (cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none'); // icon glyphs paint with currentColor
+    const own = parseCSSColor(cs.backgroundColor);
+    let bg = null, next = ctx;
+
+    if (!masked && !hasUrl) {
+      const base = own && own.a > 0.02 ? over(own, ctx.c) : ctx.c;
+      const gradient = hasGradient && !el.matches(KEEP_SEMANTIC_GRADIENTS) ? neutralGradientColor(img, base) : null;
+      if (gradient) {
+        bg = bucketFor(labOf(gradient)[0]) + '_g';
+        next = { c: gradient, sat: false };
+      } else if (own && own.a > 0.02) {
+        const strong = chromaOf(own) > SAT;
+        const comp = over(own, ctx.c);
+        if (!strong && !hasGradient) bg = bucketFor(labOf(comp)[0]);
+        next = { c: comp, sat: strong && own.a >= 0.5 ? true : (own.a >= 0.95 ? false : ctx.sat) };
+      }
+    }
+
+    let fg = null;
+    if (!next.sat && hasText(el) && !el.matches(KEEP_TEXT)) {
+      const col = parseCSSColor(cs.color);
+      if (col && col.a > 0.05 && chromaOf(col) <= SAT) {
+        const cr = contrast(hexOfC(over(col, next.c)), hexOfC(next.c));
+        fg = cr >= 3 || cr < 1.8 ? 'text' : 'muted';
+      }
+    }
+
+    let bd = false, any = false, bad = false;
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const style = cs['border' + side + 'Style'];
+      if (parseFloat(cs['border' + side + 'Width']) > 0 && style !== 'none' && style !== 'hidden') {
+        const c = parseCSSColor(cs['border' + side + 'Color']);
+        if (!c || c.a < 0.05 || chromaOf(c) > SAT) { bad = true; break; }   // transparent sides = border-trick shapes
+        any = true;
+      }
+    }
+    bd = any && !bad;
+
+    if (bg || fg || bd || el.hasAttribute('data-dcts-bg') || el.hasAttribute('data-dcts-fg') || el.hasAttribute('data-dcts-bd')) out.writes.push([el, bg, fg, bd]);
+    for (let k = el.firstElementChild; k; k = k.nextElementSibling) visit(k, next, out);
+  }
+
+  const setAttr = (el, k, v) => { if (v == null) { if (el.hasAttribute(k)) el.removeAttribute(k); } else if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
+  const stripNT = (t) => (t.endsWith(NT) ? t.slice(0, -NT.length) : t);
+
+  function runScan() {
+    deep.timer = 0;
+    if (!document.body) { deep.scanned = false; return; }
+    const useDeep = deepWanted();
+    if (!useDeep && !active() && deep.userStylesScanned) { deep.scanned = false; return; }
+    const full = useDeep ? deep.full || !deep.pending.size : !deep.userStylesScanned || deep.full || !deep.pending.size;
+    const roots = full ? [...document.body.children] : [...deep.pending].filter((n) => n.isConnected);
+    deep.pending.clear(); deep.full = false; deep.lastRun = Date.now();
+    const tag = ensureStyleTag();
+    const saved = stripNT(tag.textContent);
+    const out = { elements: 0, writes: [] };
+    tag.textContent = NT;                              // the original site, with fades off
+    try {
+      if (useDeep && full) deep.L0 = labOf(ctxAbove(document.body).c)[0];
+      for (const root of roots) {
+        if (useDeep) visit(root, ctxAbove(root.parentElement || document.body), out);
+        else captureUsernameStyles(root);
+      }
+    } catch (e) {
+      console.warn('[Theme Studio] auto-theming skipped:', e);
+    } finally {
+      tag.textContent = saved + NT;                    // back to the theme in the same frame: nothing is painted in between
+    }
+    if (useDeep) {
+      for (const [el, bg, fg, bd] of out.writes) { setAttr(el, 'data-dcts-bg', bg); setAttr(el, 'data-dcts-fg', fg); setAttr(el, 'data-dcts-bd', bd ? '' : null); }
+      if (full) deep.stats = { elements: out.elements, bg: out.writes.filter((w) => w[1]).length, fg: out.writes.filter((w) => w[2]).length, bd: out.writes.filter((w) => w[3]).length };
+    }
+    deep.scanned = useDeep;
+    if (full) deep.userStylesScanned = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => { const t = ensureStyleTag(); t.textContent = stripNT(t.textContent); }));
+  }
+  function scheduleScan(full) {
+    if (full) deep.full = true;
+    if (deep.timer) return;
+    deep.timer = setTimeout(runScan, Math.max(full ? 60 : 40, deep.lastRun + 160 - Date.now()));
+  }
+  function startDeepObservers() {
+    if (!document.body) return;
+    new MutationObserver((muts) => {
+      if (!document.getElementById(NAV_ENTRY_ID)) ensureNavButton();
+      const editorFrameAdded = muts.some((m) => m.type === 'childList' && [...m.addedNodes].some((n) =>
+        n.nodeType === 1 && (n.matches(EDITOR_FRAME_SELECTOR) || n.querySelector(EDITOR_FRAME_SELECTOR))));
+      if (editorFrameAdded) syncEditorFrames();
+      scheduleProfileMusicSync();
+      if (!deepWanted() && !active()) return;
+      for (const m of muts) {
+        if (m.type === 'attributes') { if (m.target.nodeType === 1 && m.target.id !== STYLE_ID) deep.pending.add(m.target); continue; }
+        for (const n of m.addedNodes) if (n.nodeType === 1 && n.id !== STYLE_ID && n.id !== 'dcts-host') deep.pending.add(n);
+      }
+      for (const node of [...deep.pending]) {
+        for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+          if (deep.pending.has(parent)) { deep.pending.delete(node); break; }
+          if (parent === document.body) break;
+        }
+      }
+      if (deep.pending.size || deep.full) scheduleScan(false);
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    // the site's own light / dark switch changes every colour: start again from scratch
+    new MutationObserver(() => scheduleScan(true)).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-ui-mode'] });
+  }
+
+  function deepCSS() {
+    const w = 'html:not(#dcts-s) body', r = [];
+    const fill = { page: 'var(--dcts-page-fill)', s1: 'var(--dcts-surface)', s2: 'var(--dcts-surface2)', s3: 'var(--dcts-surface3)', sunk: 'var(--dcts-sunk)' };
+    for (const [k, v] of Object.entries(fill)) r.push(`${w} [data-dcts-bg="${k}"], ${w} [data-dcts-bg="${k}_g"] { background-color: ${v} !important; }`);
+    r.push(`${w} [data-dcts-bg$="_g"] { background-image: none !important; }`);
+    r.push(`${w} [data-dcts-fg="text"]:not(.alert-info):not(.pv-alert-info) { color: var(--dcts-text) !important; }`,
+      `${w} [data-dcts-fg="muted"] { color: var(--dcts-muted) !important; }`,
+      `${w} [data-dcts-bd] { border-color: var(--dcts-border) !important; }`,
+      // the site's own hover colours are overridden above, so give tagged controls a simple hover of their own
+      `${w} [data-dcts-bg]:is(a, button, [role="button"], summary):hover { filter: brightness(1.14); }`);
+    return r.join('\n');
+  }
+
+  function editorFrameCSS() {
+    const c = palette(draft);
+    const font = draft.fontFamily && draft.fontFamily !== 'inherit' ? `font-family: ${draft.fontFamily} !important;` : '';
+    const size = draft.fontSize > 0 ? `font-size: ${Number(draft.fontSize)}px !important;` : '';
+    return `:root { color-scheme: ${isDark(draft) ? 'dark' : 'light'} !important; }
+html, body { background-color: ${c.surface} !important; color: ${draft.text} !important; }
+body { --dc-editor-inset: ${c.surface2} !important; --dc-editor-border: ${c.border} !important; --dc-editor-link: ${draft.link} !important; ${font} ${size} }
+a { color: ${draft.link} !important; }`;
+  }
+
+  function replaceSandboxedEditorStyle(srcdoc, css) {
+    const tag = css ? `<style id="${EDITOR_FRAME_STYLE_ID}">${css}</style>` : '';
+    const stylePattern = /<style\b(?=[^>]*\bid\s*=\s*(?:"dcts-editor-theme-style"|'dcts-editor-theme-style'|dcts-editor-theme-style(?=\s|>)))[^>]*>[\s\S]*?<\/style\s*>/i;
+    if (stylePattern.test(srcdoc)) return srcdoc.replace(stylePattern, tag);
+    if (!tag) return srcdoc;
+    const body = /<body\b/i.exec(srcdoc);
+    if (body) return srcdoc.slice(0, body.index) + tag + srcdoc.slice(body.index);
+    const head = /<\/head\s*>/i.exec(srcdoc);
+    if (head) return srcdoc.slice(0, head.index) + tag + srcdoc.slice(head.index);
+    const html = /<html\b[^>]*>/i.exec(srcdoc);
+    return html ? srcdoc.slice(0, html.index + html[0].length) + tag + srcdoc.slice(html.index + html[0].length) : tag + srcdoc;
+  }
+
+  function queueSandboxedEditorSync(frame) {
+    pendingSandboxedFrames.add(frame);
+    clearTimeout(sandboxedFrameSyncTimer);
+    sandboxedFrameSyncTimer = setTimeout(() => {
+      sandboxedFrameSyncTimer = 0;
+      const frames = [...pendingSandboxedFrames];
+      pendingSandboxedFrames.clear();
+      frames.forEach((current) => {
+        if (!current.isConnected || sandboxedEditorTouched.has(current) || document.activeElement === current) return;
+        const source = current.parentElement && current.parentElement.querySelector('textarea');
+        if (source && source.value) return;
+        const srcdoc = current.getAttribute('srcdoc');
+        if (srcdoc == null) return;
+        const next = replaceSandboxedEditorStyle(srcdoc, active() ? editorFrameCSS() : '');
+        if (next !== srcdoc) current.setAttribute('srcdoc', next);
+      });
+    }, 250);
+  }
+
+  function syncEditorFrames() {
+    for (const frame of document.querySelectorAll(EDITOR_FRAME_SELECTOR)) {
+      if (!editorFrames.has(frame)) {
+        frame.addEventListener('load', syncEditorFrames);
+        editorFrames.add(frame);
+      }
+      if (frame.hasAttribute('sandbox') && frame.hasAttribute('srcdoc')) {
+        if (!sandboxedEditorFrames.has(frame)) {
+          sandboxedEditorFrames.add(frame);
+          frame.addEventListener('focus', () => sandboxedEditorTouched.add(frame), true);
+          const source = frame.parentElement && frame.parentElement.querySelector('textarea');
+          if (source && !editorSourceFields.has(source)) {
+            editorSourceFields.add(source);
+            source.addEventListener('input', () => {
+              if (source.value) sandboxedEditorTouched.add(frame);
+              else { sandboxedEditorTouched.delete(frame); queueSandboxedEditorSync(frame); }
+            });
+          }
+        }
+        queueSandboxedEditorSync(frame);
+        continue;
+      }
+      let doc;
+      try {
+        doc = frame.contentDocument || frame.contentWindow.document;
+      } catch (error) {
+        if (!warnedEditorFrames.has(frame)) {
+          console.warn('[Theme Studio] Unable to theme the embedded forum editor:', error);
+          warnedEditorFrames.add(frame);
+        }
+        continue;
+      }
+      if (!doc) continue;
+      const style = doc.getElementById(EDITOR_FRAME_STYLE_ID);
+      if (!active()) {
+        if (style) style.remove();
+        continue;
+      }
+      const root = doc.head || doc.documentElement;
+      if (!root) continue;
+      const themeStyle = style || doc.createElement('style');
+      themeStyle.id = EDITOR_FRAME_STYLE_ID;
+      themeStyle.textContent = editorFrameCSS();
+      if (!style) root.appendChild(themeStyle);
+    }
+  }
+
+  let profileMusicHost = null, profileMusicContext = null, profileMusicTimer = 0, profileMusicRun = 0;
+  let profileMusicSyncTimer = 0, profileMusicGestureHandler = null;
+  function isOwnerProfile() {
+    const parts = location.pathname.split('/').filter(Boolean);
+    const offset = /^[a-z]:$/i.test(parts[0] || '') ? 1 : 0;
+    return parts.length >= offset + 3 && parts[offset].toLowerCase() === 'user'
+      && parts[parts.length - 1].toLowerCase() === OWNER_USERNAME;
+  }
+  function setProfileMusicUI(playing) {
+    if (!profileMusicHost || !profileMusicHost.shadowRoot) return;
+    const root = profileMusicHost.shadowRoot;
+    const play = root.querySelector('.play');
+    const stop = root.querySelector('.stop');
+    const thanks = root.querySelector('.thanks');
+    play.disabled = playing;
+    stop.disabled = !playing;
+    thanks.hidden = !playing;
+  }
+  function closeProfileAudioContext(ctx) {
+    if (!ctx || ctx.state === 'closed') return;
+    try {
+      const closing = ctx.close();
+      if (closing && typeof closing.catch === 'function') {
+        closing.catch((error) => console.warn('[Theme Studio] Could not close profile music audio:', error));
+      }
+    } catch (error) {
+      console.warn('[Theme Studio] Could not close profile music audio:', error);
+    }
+  }
+  function stopProfileMusic(updateUI = true) {
+    profileMusicRun++;
+    clearTimeout(profileMusicTimer);
+    profileMusicTimer = 0;
+    const ctx = profileMusicContext;
+    profileMusicContext = null;
+    closeProfileAudioContext(ctx);
+    if (updateUI) setProfileMusicUI(false);
+  }
+  function disarmProfileMusicGesture() {
+    if (!profileMusicGestureHandler) return;
+    document.removeEventListener('pointerdown', profileMusicGestureHandler, true);
+    document.removeEventListener('keydown', profileMusicGestureHandler, true);
+    document.removeEventListener('touchstart', profileMusicGestureHandler, true);
+    document.removeEventListener('click', profileMusicGestureHandler, true);
+    profileMusicGestureHandler = null;
+  }
+  function armProfileMusicGesture() {
+    if (profileMusicGestureHandler || profileMusicContext || profileMusicHost) return;
+    profileMusicGestureHandler = () => {
+      if (isOwnerProfile()) startProfileMusic();
+    };
+    document.addEventListener('pointerdown', profileMusicGestureHandler, true);
+    document.addEventListener('keydown', profileMusicGestureHandler, true);
+    document.addEventListener('touchstart', profileMusicGestureHandler, true);
+    document.addEventListener('click', profileMusicGestureHandler, true);
+  }
+  function removeProfileMusicWidget() {
+    disarmProfileMusicGesture();
+    stopProfileMusic(false);
+    if (profileMusicHost) {
+      profileMusicHost.remove();
+      profileMusicHost = null;
+    }
+  }
+  async function startProfileMusic() {
+    if (!isOwnerProfile() || profileMusicContext) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      console.warn('[Theme Studio] Web Audio is not supported in this browser.');
+      return;
+    }
+
+    const run = ++profileMusicRun;
+    let ctx;
+    try {
+      ctx = new AudioCtx();
+      profileMusicContext = ctx;
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (run !== profileMusicRun || ctx !== profileMusicContext) {
+        closeProfileAudioContext(ctx);
+        return;
+      }
+
+      const n = {
+        D2: 73.42, F2: 87.31, G2: 98.00, A2: 110.00, Bb2: 116.54, C3: 130.81, D3: 146.83,
+        A3: 220.00, C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.00,
+        A4: 440.00, Bb4: 466.16, C5: 523.25, D5: 587.33
+      };
+      const u = 0.145;
+      const introPickup = [[n.A3, 1], [n.C4, 1]];
+      const loopMelody = [
+        [n.D4, 2], [n.D4, 2], [n.D4, 1], [n.E4, 1],
+        [n.F4, 2], [n.F4, 2], [n.F4, 1], [n.G4, 1],
+        [n.E4, 2], [n.E4, 2], [n.D4, 1], [n.C4, 1],
+        [n.D4, 3], [0, 1], [n.A3, 1], [n.C4, 1],
+
+        [n.D4, 2], [n.D4, 2], [n.D4, 1], [n.F4, 1],
+        [n.G4, 2], [n.G4, 2], [n.G4, 1], [n.A4, 1],
+        [n.Bb4, 2], [n.Bb4, 2], [n.A4, 1], [n.G4, 1],
+        [n.A4, 1], [n.D4, 3], [n.D4, 1], [n.E4, 1],
+
+        [n.F4, 2], [n.F4, 2], [n.G4, 1], [n.A4, 1],
+        [n.D4, 3], [0, 1], [n.D4, 1], [n.F4, 1],
+        [n.E4, 2], [n.E4, 2], [n.F4, 1], [n.D4, 1],
+        [n.E4, 3], [0, 1], [n.A3, 1], [n.C4, 1],
+
+        [n.D4, 2], [n.D4, 2], [n.D4, 1], [n.E4, 1],
+        [n.F4, 2], [n.F4, 2], [n.F4, 1], [n.G4, 1],
+        [n.E4, 2], [n.E4, 2], [n.D4, 1], [n.C4, 1],
+        [n.D4, 3], [0, 1], [n.A3, 1], [n.C4, 1]
+      ];
+      const introBass = [[n.D3, 2]];
+      const loopBass = [
+        [n.D3, 3], [n.D3, 3], [n.Bb2, 3], [n.Bb2, 3],
+        [n.C3, 3], [n.C3, 3], [n.D3, 3], [n.D3, 3],
+        [n.D3, 3], [n.D3, 3], [n.G2, 3], [n.G2, 3],
+        [n.Bb2, 3], [n.Bb2, 3], [n.A2, 3], [n.D3, 3],
+        [n.F2, 3], [n.F2, 3], [n.D3, 3], [n.D3, 3],
+        [n.A2, 3], [n.A2, 3], [n.A2, 3], [n.A2, 3],
+        [n.D3, 3], [n.D3, 3], [n.Bb2, 3], [n.Bb2, 3],
+        [n.C3, 3], [n.C3, 3], [n.D3, 3], [n.D3, 3]
+      ];
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2200, ctx.currentTime);
+      filter.connect(ctx.destination);
+      const playNote = (freq, start, dur, type, peakGain) => {
+        if (!freq) return;
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+        oscillator.type = type;
+        oscillator.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(peakGain, start + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + dur * 0.92);
+        oscillator.connect(gain).connect(filter);
+        oscillator.start(start);
+        oscillator.stop(start + dur);
+      };
+      const scheduleSection = (melody, bass, start) => {
+        let melodyTime = start;
+        melody.forEach(([freq, units]) => {
+          const duration = units * u;
+          playNote(freq, melodyTime, duration, 'sawtooth', 0.08);
+          melodyTime += duration;
+        });
+        let bassTime = start;
+        bass.forEach(([freq, units]) => {
+          const duration = units * u;
+          playNote(freq, bassTime, duration, 'triangle', 0.11);
+          bassTime += duration;
+        });
+        return Math.max(melodyTime, bassTime) - start;
+      };
+      const runLoop = (cycleStart) => {
+        if (run !== profileMusicRun || ctx !== profileMusicContext) return;
+        const duration = scheduleSection(loopMelody, loopBass, cycleStart);
+        profileMusicTimer = setTimeout(() => runLoop(cycleStart + duration), (duration - 0.04) * 1000);
+      };
+      const start = ctx.currentTime + 0.05;
+      const introDuration = scheduleSection(introPickup, introBass, start);
+      runLoop(start + introDuration);
+      disarmProfileMusicGesture();
+      showProfileMusicControls();
+      setProfileMusicUI(true);
+    } catch (error) {
+      const isCurrentRun = run === profileMusicRun && ctx === profileMusicContext;
+      console.error('[Theme Studio] Could not start profile music:', error);
+      if (isCurrentRun) {
+        profileMusicContext = null;
+        profileMusicRun++;
+        clearTimeout(profileMusicTimer);
+        profileMusicTimer = 0;
+        setProfileMusicUI(false);
+      }
+      closeProfileAudioContext(ctx);
+    }
+  }
+  function syncProfileMusicWidget() {
+    if (!isOwnerProfile()) {
+      removeProfileMusicWidget();
+      return;
+    }
+    if (profileMusicHost && profileMusicHost.isConnected) return;
+    if (profileMusicHost) {
+      stopProfileMusic(false);
+      profileMusicHost = null;
+    }
+    armProfileMusicGesture();
+  }
+
+  function showProfileMusicControls() {
+    if (profileMusicHost && profileMusicHost.isConnected) return;
+    profileMusicHost = document.createElement('div');
+    profileMusicHost.id = 'dcts-profile-music';
+    const root = profileMusicHost.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483645; }
+      .player { padding: 7px; border: 1px solid var(--dcts-border, #555); border-radius: 9px;
+        background: var(--dcts-surface, #20222a); box-shadow: 0 3px 14px #0008; }
+      .thanks { display: block; margin: 0 2px 7px; color: var(--dcts-text, #eee); font: 12px/1.35 system-ui, sans-serif; }
+      .thanks[hidden] { display: none; }
+      .controls { display: flex; gap: 6px; }
+      button { min-width: 56px; padding: 5px 9px; border: 0; border-radius: 6px; background: var(--dcts-surface2, #30333c);
+        color: var(--dcts-text, #eee); font: inherit; cursor: pointer; }
+      button:disabled { opacity: .45; cursor: not-allowed; }
+    `;
+    const player = document.createElement('div');
+    player.className = 'player';
+    const thanks = document.createElement('span');
+    thanks.className = 'thanks';
+    thanks.textContent = 'thank you for using dc.theme!!! <3';
+    thanks.hidden = true;
+    const controls = document.createElement('div');
+    controls.className = 'controls';
+    const play = document.createElement('button');
+    play.className = 'play';
+    play.type = 'button';
+    play.textContent = 'Play';
+    play.setAttribute('aria-label', 'Play');
+    const stop = document.createElement('button');
+    stop.className = 'stop';
+    stop.type = 'button';
+    stop.textContent = 'Stop';
+    stop.disabled = true;
+    stop.setAttribute('aria-label', 'Stop');
+    play.addEventListener('click', startProfileMusic);
+    stop.addEventListener('click', () => stopProfileMusic());
+    controls.append(play, stop);
+    player.append(thanks, controls);
+    root.append(style, player);
+    document.body.append(profileMusicHost);
+  }
+  function scheduleProfileMusicSync() {
+    if (profileMusicSyncTimer) return;
+    profileMusicSyncTimer = setTimeout(() => {
+      profileMusicSyncTimer = 0;
+      syncProfileMusicWidget();
+    }, 80);
+  }
+
+  applyTheme(); // document-start: no flash of the original theme
+
+  // Keep our <style> alive and last in the cascade even if the app rebuilds <head> or <html>.
+  const keepLast = () => {
+    const tag = document.getElementById(STYLE_ID);
+    if (!tag) { applyTheme(); return; }
+    const parent = tag.parentNode;
+    if (parent && parent.lastElementChild !== tag) parent.appendChild(tag);
+  };
+  new MutationObserver(keepLast).observe(document.documentElement, { childList: true, subtree: false });
+  const watchHead = () => { if (document.head) new MutationObserver(keepLast).observe(document.head, { childList: true }); };
+  const boot = () => {
+    watchHead(); keepLast(); ensureNavButton(); syncEditorFrames(); startDeepObservers();
+    document.querySelectorAll('[data-dcts-owner-rainbow]').forEach((el) => el.removeAttribute('data-dcts-owner-rainbow'));
+    syncProfileMusicWidget(); scheduleScan(true);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.addEventListener('load', () => { keepLast(); setTimeout(() => scheduleScan(true), 400); }); // again after the app has hydrated
+  window.addEventListener('popstate', scheduleProfileMusicSync);
+
+  /* ====================================================================
+   * 9. STUDIO UI (shadow root: site CSS and theme CSS can never touch it)
+   * ==================================================================== */
+  const UI_CSS = `
+    :host { all: initial; color-scheme: inherit; }
+    * { box-sizing: border-box; }
+    :focus-visible { outline: 2px solid var(--studio-accent, #8fb4ff); outline-offset: 2px; }
+    .gear { position: fixed; left: 16px; bottom: 16px; width: 44px; height: 44px; border-radius: 50%;
+      background: var(--studio-surface, #23252c); color: var(--studio-text, #fff);
+      border: 1px solid var(--studio-border, #50535f); font: 20px/1 system-ui, sans-serif; cursor: pointer; z-index: 2147483647; padding: 0;
+      box-shadow: 0 2px 10px rgba(0,0,0,.5); display: grid; place-items: center; }
+    .gear:hover { background: var(--studio-raised, #30333c); }
+    .gear .dot { position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: #ffa726;
+      border: 2px solid var(--studio-surface, #23252c); display: none; }
+    .gear.dirty .dot { display: block; }
+    .win { position: fixed; left: 16px; bottom: 68px; width: 392px; max-width: calc(100vw - 16px);
+      height: min(680px, calc(100vh - 84px)); display: none; flex-direction: column; background: var(--studio-bg, #1b1c21); color: var(--studio-text, #e7e8ee);
+      border: 1px solid var(--studio-border, #353844); border-radius: 12px; font: 13px/1.45 var(--studio-font, system-ui, -apple-system, "Segoe UI", sans-serif); z-index: 2147483647;
+      box-shadow: 0 12px 40px rgba(0,0,0,.6); overflow: hidden; }
+    .win.open { display: flex; }
+    @media (max-width: 520px) { .win { left: 8px !important; right: 8px !important; top: auto !important; bottom: 68px !important; width: auto !important; } }
+    .hd { display: flex; align-items: center; gap: 6px; padding: 9px 8px 9px 14px; background: var(--studio-surface, #23252c); cursor: grab; user-select: none; touch-action: none; }
+    .hd b { flex: 1; font-size: 14px; letter-spacing: .01em; }
+    .hd .brand { display: flex; align-items: baseline; gap: 9px; flex: 1; min-width: 0; }
+    .hd .brand b { flex: none; }
+    .hd .discord { color: var(--studio-accent, #8fb4ff); font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+    .hd .discord:hover { text-decoration: underline; }
+    .hd button { background: transparent; font-size: 15px; padding: 3px 8px; }
+    .bar1 { display: flex; gap: 8px; padding: 10px 10px 0; align-items: center; }
+    .bar1 select { flex: 1; min-width: 0; }
+    .pal { display: inline-flex; height: 22px; border-radius: 5px; overflow: hidden; border: 1px solid var(--studio-border, #0007); flex: none; }
+    .pal i { width: 12px; }
+    .onoff { display: flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; cursor: pointer; }
+    .bar2 { display: flex; gap: 6px; padding: 8px 10px; flex-wrap: wrap; align-items: center; }
+    .bar2 .sp { flex: 1; }
+    .tabs { display: flex; border-bottom: 1px solid var(--studio-border, #353844); padding: 0 6px; }
+    .tabs button { flex: 1; background: none; border-radius: 0; padding: 9px 4px; border-bottom: 2px solid transparent; font-size: 12.5px; color: var(--studio-muted, #aeb2c0); }
+    .tabs button[aria-selected="true"] { color: var(--studio-text, #fff); border-bottom-color: var(--studio-accent, #8fb4ff); }
+    .body { flex: 1; overflow-y: auto; padding: 12px 14px 18px; position: relative; }
+    .ft { display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: var(--studio-surface, #23252c); border-top: 1px solid var(--studio-border, #353844); }
+    .ft .st { flex: 1; font-size: 11.5px; color: var(--studio-muted, #aeb2c0); min-width: 0; }
+    .ft .st.warn { color: #ffb74d; }
+    .ft button { padding: 8px 12px; font-weight: 600; font-size: 13px; }
+    .ft .ok { background: var(--studio-button-accent, #23864f); color: var(--studio-on-button-accent, #fff); }
+    .ft .no { background: #9a3333; } .ft .cmp { background: var(--studio-raised, #353844); color: var(--studio-text, #fff); font-weight: 500; }
+    .ft .cmp[aria-pressed="true"] { background: var(--studio-button-accent, #8fb4ff); color: var(--studio-on-button-accent, #0b1020); }
+    h4 { margin: 18px 0 7px; font-size: 12px; font-weight: 600; color: var(--studio-muted, #aeb2c0); }
+    h4:first-child { margin-top: 0; }
+    label.f { display: block; margin-bottom: 9px; }
+    label.f > span.t { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; color: var(--studio-text, #cfd2dc); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
+    .grid label.f { margin: 0; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; align-items: center; }
+    .check { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; cursor: pointer; }
+    input[type=text], input[type=search], input[type=number], select, textarea { width: 100%; background: var(--studio-input, #111216); color: var(--studio-text, #eee); border: 1px solid var(--studio-border, #484c5a);
+      border-radius: 6px; padding: 6px 8px; font: inherit; }
+    textarea { font: 11.5px/1.45 ui-monospace, Consolas, monospace; resize: vertical; }
+    input[type=range] { width: 100%; }
+    input[type=color] { width: 100%; height: 30px; padding: 0; border: 1px solid var(--studio-border, #484c5a); background: none; cursor: pointer; border-radius: 5px; }
+    input:disabled, select:disabled, button:disabled, textarea:disabled { opacity: .4; cursor: not-allowed; }
+    button { padding: 6px 10px; background: var(--studio-raised, #353844); color: var(--studio-text, #fff); border: 0; border-radius: 6px; cursor: pointer; font: 12px system-ui, sans-serif; }
+    button:hover:not(:disabled) { filter: brightness(1.2); }
+    button.danger { background: #8b2f2f; } button.mini { padding: 3px 8px; font-size: 11.5px; }
+    button.primary { background: var(--studio-button-accent, #4a63d8); color: var(--studio-on-button-accent, #fff); }
+    .hint { font-size: 11.5px; color: var(--studio-muted, #9a9eac); font-weight: 400; }
+    .warn-note { font-size: 11.5px; color: #ffb74d; margin-top: 6px; }
+    .lock { background: var(--studio-surface, #3a341f); border: 1px solid var(--studio-border, #6b5b20); border-radius: 8px; padding: 9px 10px; margin-bottom: 12px; font-size: 12px; }
+    details { border: 1px solid var(--studio-border, #353844); border-radius: 8px; margin-bottom: 6px; background: var(--studio-surface, #20222a); }
+    summary { cursor: pointer; padding: 8px 10px; display: flex; align-items: center; gap: 8px; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary::before { content: '▸'; color: var(--studio-muted, #9a9eac); } details[open] > summary::before { content: '▾'; }
+    summary .nm { flex: 1; } summary .used { color: var(--studio-accent, #8fb4ff); font-size: 11px; } summary .off { color: var(--studio-muted, #7d8190); font-size: 11px; }
+    .inner { padding: 4px 12px 10px; border-top: 1px solid var(--studio-border, #353844); }
+    .prop { margin: 8px 0; } .prop .ctl { margin: 4px 0 0 24px; }
+    .mono { font: 11.5px ui-monospace, Consolas, monospace !important; }
+    .tpl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 4px; }
+    .tpl button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 7px 8px; }
+    .sw { display: inline-flex; width: 34px; height: 18px; border-radius: 4px; overflow: hidden; border: 1px solid var(--studio-border, #0006); flex: none; }
+    .sw i { flex: 1; }
+    .filters { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .filters input[type=search] { flex: 1; }
+    .toast { position: absolute; left: 14px; right: 14px; bottom: 10px; background: var(--studio-surface2, #2f3340); color: var(--studio-text, #fff); border: 1px solid var(--studio-border, #484c5a); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.4); z-index: 5; }
+    .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 2147483647; padding: 12px; }
+    .dlg { width: min(420px, 100%); max-height: calc(100vh - 24px); overflow: auto; background: var(--studio-bg, #1b1c21); color: var(--studio-text, #e7e8ee); border: 1px solid var(--studio-border, #484c5a); border-radius: 12px;
+      padding: 16px; font: 13px/1.45 system-ui, sans-serif; box-shadow: 0 16px 50px rgba(0,0,0,.7); }
+    .dlg h3 { margin: 0 0 8px; font-size: 15px; }
+    .dlg p { margin: 0 0 10px; color: var(--studio-text, #cfd2dc); }
+    .dlg .err { color: #ff8a80; font-size: 12px; min-height: 16px; margin-top: 4px; }
+    .dlg .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
+    .dlg ul { margin: 0 0 8px; padding-left: 18px; color: var(--studio-text, #cfd2dc); }
+    .dlg .list { border: 1px solid var(--studio-border, #353844); border-radius: 8px; max-height: 280px; overflow: auto; }
+    .dlg .list div { display: flex; justify-content: space-between; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--studio-border, #2a2d36); }
+    .dlg .list div:last-child { border-bottom: 0; }
+    .dlg .list .none { color: #7d8190; }
+    .dlg .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+    .hl { position: fixed; pointer-events: none; z-index: 2147483646; border: 2px solid var(--studio-accent, #8fb4ff); background: color-mix(in srgb, var(--studio-accent, #8fb4ff) 18%, transparent); border-radius: 3px; display: none; }
+    .tip { position: fixed; pointer-events: none; z-index: 2147483647; background: var(--studio-input, #111216); color: var(--studio-text, #e7e8ee); border: 1px solid var(--studio-border, #484c5a); border-radius: 6px;
+      padding: 3px 7px; font: 11.5px ui-monospace, Consolas, monospace; display: none; max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pickbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2147483647; background: var(--studio-input, #111216); color: var(--studio-text, #fff); border: 1px solid var(--studio-accent, #8fb4ff);
+      border-radius: 999px; padding: 6px 14px; font: 12.5px system-ui, sans-serif; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+  `;
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    const late = []; // value / checked are applied last so min, max and step are already in place
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'value' || k === 'checked') late.push([k, v]);
+      else if (v != null && v !== false) el.setAttribute(k, v === true ? '' : v);
+    }
+    late.forEach(([k, v]) => { el[k] = v; });
+    kids.flat().forEach((k) => { if (k != null && k !== false) el.append(k); });
+    return el;
+  }
+
+  const ui = { host: null, root: null, themeStyle: null, win: null, gear: null, head: null, tabsEl: null, body: null, foot: null, status: null,
+    saveBtn: null, revertBtn: null, undoBtn: null, redoBtn: null, cmpBtn: null, pal: null, tab: 'theme' };
+  let refreshers = [];
+  let lastTag = null, lastEditAt = 0;
+  let dialogs = 0, pickerActive = false, staleRemote = false;
+  const openSections = new Set();
+  const areaFilter = { text: '', changedOnly: false };
+
+  /* ---- toast & dialogs (replace prompt / confirm / alert) -------------- */
+  let toastTimer = 0;
+  function toast(msg) {
+    if (!ui.win) return;
+    ui.body.parentNode.querySelectorAll('.toast').forEach((t) => t.remove());
+    const t = h('div', { class: 'toast', role: 'status' }, msg);
+    ui.win.append(t);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.remove(), 2800);
+  }
+
+  // actions: [{ label, kind, value | compute }]; compute() may return undefined to keep the dialog open.
+  function dialog({ title, body, actions, primary, ready }) {
+    return new Promise((resolve) => {
+      dialogs++;
+      const previous = ui.root.activeElement;
+      const box = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('h3', {}, title), body,
+        h('div', { class: 'acts' }, actions.map((a) => h('button', { type: 'button', class: a.kind || '', onclick: () => run(a) }, a.label))));
+      const scrim = h('div', { class: 'scrim' }, box);
+      const close = (v) => { dialogs--; scrim.remove(); if (previous && previous.focus) previous.focus(); resolve(v); };
+      const run = (a) => { const v = a.compute ? a.compute() : a.value; if (v !== undefined) close(v); };
+      scrim.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); close(null); }
+        else if (e.key === 'Enter' && primary && e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON') { e.preventDefault(); run(primary); }
+      });
+      scrim.addEventListener('mousedown', (e) => { if (e.target === scrim) close(null); });
+      ui.root.append(scrim);
+      if (ready) ready(close);
+      const first = box.querySelector('input, textarea') || box.querySelector('button.primary') || box.querySelector('button');
+      if (first) { first.focus(); if (first.select) first.select(); }
+    });
+  }
+
+  function askText(title, label, value, { ok = 'OK', validate } = {}) {
+    const input = h('input', { type: 'text', value: value || '', maxlength: '60', 'aria-label': label });
+    const err = h('div', { class: 'err' });
+    const act = { label: ok, kind: 'primary', compute: () => {
+      const v = input.value.trim();
+      const msg = validate ? validate(v) : (v ? '' : 'Please enter a name.');
+      if (msg) { err.textContent = msg; return undefined; }
+      return v;
+    } };
+    return dialog({ title, body: h('div', {}, h('p', {}, label), input, err), primary: act,
+      actions: [{ label: 'Cancel', value: null }, act] });
+  }
+  const askConfirm = (title, message, ok = 'OK', danger = false) =>
+    dialog({ title, body: h('p', {}, message), actions: [{ label: 'Cancel', value: false }, { label: ok, kind: danger ? 'danger' : 'primary', value: true }] })
+      .then((v) => v === true);
+  const showText = (title, hint, text) => {
+    const ta = h('textarea', { rows: '10', readonly: true, spellcheck: 'false' });
+    ta.value = text;
+    return dialog({ title, body: h('div', {}, h('p', {}, hint), ta), actions: [{ label: 'Close', kind: 'primary', value: true }] });
+  };
+
+  async function copyText(text, okMsg, title) {
+    try { await navigator.clipboard.writeText(text); toast(okMsg); }
+    catch (e) { await showText(title || 'Copy this text', 'Your browser blocked automatic copying. Select all and copy it by hand.', text); }
+  }
+  function downloadFile(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  /* ---- editing, history, saving ---------------------------------------- */
+  function syncStudioTheme() {
+    if (!ui.themeStyle || !draft) return;
+    if (isDefault()) {
+      ui.themeStyle.textContent = ':host { color-scheme: dark; }';
+      return;
+    }
+    const c = palette(draft), dark = isDark(draft);
+    const raised = mix(c.surface2, draft.text, dark ? 0.08 : 0.06);
+    const input = mix(draft.bg, dark ? '#000000' : '#ffffff', dark ? 0.35 : 0.03);
+    const button = mix(draft.accent, draft.bg, dark ? 0.18 : 0.06);
+    const font = draft.fontFamily && draft.fontFamily !== 'inherit'
+      ? draft.fontFamily : 'system-ui, -apple-system, "Segoe UI", sans-serif';
+    ui.themeStyle.textContent = `:host {
+      color-scheme: ${dark ? 'dark' : 'light'};
+      --studio-bg: ${c.surface};
+      --studio-surface: ${c.surface2};
+      --studio-surface2: ${mix(c.surface2, draft.text, dark ? 0.14 : 0.1)};
+      --studio-raised: ${raised};
+      --studio-input: ${input};
+      --studio-border: ${c.border};
+      --studio-text: ${draft.text};
+      --studio-muted: ${c.muted};
+      --studio-accent: ${draft.accent};
+      --studio-button-accent: ${button};
+      --studio-on-button-accent: ${onColor(button)};
+      --studio-font: ${font};
+    }`;
+  }
+  function updateChrome() {
+    if (!ui.win) return;
+    syncStudioTheme();
+    const locked = isLocked();
+    ui.gear.classList.toggle('dirty', dirty);
+    ui.saveBtn.disabled = locked || !dirty;
+    ui.revertBtn.disabled = locked || !dirty;
+    if (ui.undoBtn) { ui.undoBtn.disabled = locked || !undoStack.length; ui.redoBtn.disabled = locked || !redoStack.length; }
+    ui.status.className = 'st' + (dirty ? ' warn' : '');
+    ui.status.textContent = isDefault() ? '🔒 Original site (read only)'
+      : locked ? '🔒 Built-in theme (read only)' : dirty ? '● Unsaved changes, previewing live' : '✓ All changes saved';
+    ui.cmpBtn.setAttribute('aria-pressed', String(comparing));
+    if (ui.pal) {
+      const c = palette(draft);
+      [...ui.pal.children].forEach((el, i) => { el.style.background = [draft.bg, c.surface, c.surface2, draft.accent, draft.link][i]; });
+    }
+  }
+  function afterChange() { applyThemeSoon(); updateChrome(); refreshers.forEach((f) => f()); }
+
+  function edit(fn, tag) {
+    if (isLocked()) return;
+    const now = Date.now();
+    if (!tag || tag !== lastTag || now - lastEditAt > 800) { // one undo step per burst of the same control
+      undoStack.push(clone(draft));
+      if (undoStack.length > 100) undoStack.shift();
+      redoStack = [];
+    }
+    lastTag = tag || null; lastEditAt = now;
+    fn(draft);
+    dirty = !same(draft, presets[activeName]);
+    afterChange();
+  }
+  function stepHistory(from, to) {
+    if (isLocked() || !from.length) return;
+    to.push(clone(draft));
+    draft = from.pop();
+    lastTag = null;
+    dirty = !same(draft, presets[activeName]);
+    applyTheme(); renderTab(true); updateChrome();
+  }
+  const undo = () => stepHistory(undoStack, redoStack);
+  const redo = () => stepHistory(redoStack, undoStack);
+
+  // Re-reads storage first so a save here never wipes changes another tab made to other presets.
+  function commit(fn) {
+    presets = loadPresets().presets;
+    fn(presets);
+    persist();
+  }
+  function save() {
+    if (isLocked() || !dirty) return;
+    commit((p) => { p[activeName] = normalize(draft); });
+    draft = clone(presets[activeName]);
+    dirty = false; staleRemote = false; undoStack = []; redoStack = [];
+    updateChrome(); renderTab(true);
+    toast('Saved “' + activeName + '”.');
+  }
+  function revert() {
+    if (isLocked() || !dirty) return;
+    presets = loadPresets().presets;
+    if (!presets[activeName]) {
+      activeName = LOCKED;
+      GM_setValue(KEY_ACTIVE, activeName);
+    }
+    staleRemote = false;
+    loadDraft(); applyTheme(); renderAll(); updateChrome();
+  }
+  async function confirmDiscard() {
+    return !dirty || askConfirm('Discard unsaved changes?', 'You have changes to “' + activeName + '” that are not saved.', 'Discard', true);
+  }
+  function switchTo(name) {
+    activeName = name;
+    GM_setValue(KEY_ACTIVE, name);
+    loadDraft(); applyTheme(); renderAll();
+  }
+  function createPreset(name, values) {
+    commit((p) => { p[name] = normalize(values); });
+    switchTo(name);
+  }
+  const nameCheck = (v) => !v ? 'Please enter a name.' : v === LOCKED ? '“Default” is reserved.' : v.startsWith(BUILTIN_PREFIX) ? 'That name prefix is reserved.'
+    : v.length > 40 ? 'Keep it under 40 characters.'
+    : Object.prototype.hasOwnProperty.call(presets, v) ? 'A theme with that name already exists.' : '';
+
+  /* ---- form controls --------------------------------------------------- */
+  const labelled = (text, control, extra) => h('label', { class: 'f' }, h('span', { class: 't' }, text, extra || ''), control);
+  const hexOf = (c, fb) => (parseHex(c) ? toHex(parseHex(c)) : fb);
+
+  // opts: { auto: fn(draft)->hex  (empty value derives automatically), empty: 'site', fallback: '#rrggbb' }
+  function colorField(text, key, opts = {}) {
+    const p = cur();
+    const emptyLabel = opts.auto ? 'auto' : opts.empty || '';
+    const shown = () => hexOf(cur()[key], opts.auto ? opts.auto(cur()) : opts.fallback || '#000000');
+    const input = h('input', { type: 'color', disabled: isLocked(), value: shown(), 'aria-label': text });
+    input.addEventListener('input', () => { edit((d) => { d[key] = input.value; }, 'c:' + key); });
+    input.addEventListener('change', () => applyThemeSoon(true));
+    let btn = null;
+    if (emptyLabel) {
+      btn = h('button', { class: 'mini', type: 'button', disabled: isLocked(), title: opts.auto ? 'Derive from background and text' : 'Use the site’s own colour',
+        onclick: () => { edit((d) => { d[key] = ''; }); input.value = shown(); } }, emptyLabel);
+      refreshers.push(() => { if (!cur()[key]) input.value = shown(); });
+    }
+    return labelled(text, input, btn);
+  }
+  function numberField(text, key, min, max, hint) {
+    const input = h('input', { type: 'number', disabled: isLocked(), value: cur()[key], min, max, 'aria-label': text });
+    input.addEventListener('input', () => edit((d) => { d[key] = cssNum(input.value, min, max, 0); }, 'n:' + key));
+    return labelled(text, input, h('span', { class: 'hint' }, hint || ''));
+  }
+  function rangeField(text, key, min, max, fmt) {
+    const out = h('span', { class: 'hint' }, fmt(cur()[key]));
+    const input = h('input', { type: 'range', disabled: isLocked(), value: cur()[key], min, max, step: 1, 'aria-label': text });
+    input.addEventListener('input', () => { const v = Number(input.value); edit((d) => { d[key] = v; }, 'r:' + key); out.textContent = fmt(v); });
+    return labelled(text, input, out);
+  }
+  function selectField(text, key, options) { // options: [[value, label], ...]
+    const input = h('select', { disabled: isLocked(), 'aria-label': text }, options.map(([v, l]) => h('option', { value: v }, l)));
+    input.value = cur()[key];
+    input.addEventListener('change', () => edit((d) => { d[key] = input.value; }));
+    return labelled(text, input);
+  }
+  function checkField(text, key) {
+    const input = h('input', { type: 'checkbox', disabled: isLocked(), checked: !!cur()[key] });
+    input.addEventListener('change', () => edit((d) => { d[key] = input.checked; }));
+    return h('label', { class: 'check' }, input, text);
+  }
+  const lockNote = () => (isLocked() ? h('div', { class: 'lock' }, '🔒 ', h('b', {}, isDefault() ? 'Default' : 'Built-in theme'),
+    isDefault() ? ' is the original site and cannot be changed. Pick a template below, or choose a theme of your own from the list at the top.'
+      : ' is ready to use and read-only. Choose Duplicate above to make an editable copy.') : null);
+
+  /* ---- Theme tab -------------------------------------------------------- */
+  function tabTheme() {
+    const root = h('div');
+    const christmasToggle = h('input', { type: 'checkbox', checked: christmasVisible, 'aria-label': 'Show Christmas decorations' });
+    christmasToggle.addEventListener('change', () => {
+      christmasVisible = christmasToggle.checked;
+      GM_setValue(KEY_CHRISTMAS, christmasVisible);
+      applyTheme();
+    });
+    root.append(h('label', { class: 'check' }, christmasToggle, 'Show Christmas decorations'),
+      h('div', { class: 'hint', style: 'margin-bottom:10px' }, 'Turn this off to hide the seasonal lights, snow, and hat. This works with every theme, including Default.'));
+    root.append(lockNote());
+
+    root.append(h('h4', {}, 'Built-in themes'));
+    const grid = h('div', { class: 'tpl' });
+    TEMPLATES.forEach((t) => {
+      const full = normalize(t.v), c = palette(full);
+      const key = builtinKey(t.name);
+      grid.append(h('button', { type: 'button', title: 'Use the ' + t.name + ' built-in theme', 'aria-pressed': String(activeName === key), onclick: async () => {
+        if (!(await confirmDiscard())) return;
+        switchTo(key);
+      } },
+      h('span', { class: 'sw' }, [full.bg, c.surface, full.accent, full.link].map((x) => h('i', { style: 'background:' + x }))), t.name));
+    });
+    root.append(h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Click a theme to equip it instantly. Duplicate it above if you want to edit it.'));
+    root.append(grid);
+
+    root.append(h('h4', {}, 'Colours'));
+    root.append(h('div', { class: 'grid' },
+      colorField('Background', 'bg'), colorField('Text', 'text'),
+      colorField('Panels', 'surface', { auto: (q) => palette(q).surface }),
+      colorField('Raised / headers', 'surface2', { auto: (q) => palette(q).surface2 }),
+      colorField('Borders', 'border', { auto: (q) => palette(q).border }),
+      colorField('Muted text', 'muted', { auto: (q) => palette(q).muted }),
+      colorField('Accent', 'accent'), colorField('Links', 'link')));
+    const note = h('div', { class: 'warn-note' });
+    const check = () => {
+      const q = cur(), c = palette(q), msgs = [];
+      const t = contrast(q.text, q.bg); if (t < 4.5) msgs.push(`Text on the background is hard to read (${t.toFixed(1)}:1).`);
+      const tp = contrast(q.text, c.surface); if (tp < 4.5) msgs.push(`Text on panels is hard to read (${tp.toFixed(1)}:1).`);
+      const l = contrast(q.link, q.bg); if (l < 3) msgs.push(`Links are hard to see (${l.toFixed(1)}:1).`);
+      const m = contrast(c.muted, c.surface); if (m < 3) msgs.push(`Muted text is faint on panels (${m.toFixed(1)}:1).`);
+      note.textContent = msgs.join(' ');
+    };
+    refreshers.push(check); check();
+    root.append(note);
+
+    root.append(h('h4', {}, 'Status colours'));
+    root.append(h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'Success, warning, error and info badges and buttons. “site” keeps the original colour.'));
+    root.append(h('div', { class: 'grid' },
+      colorField('Success', 'success', { empty: 'site', fallback: '#22c55e' }), colorField('Warning', 'warning', { empty: 'site', fallback: '#f59e0b' }),
+      colorField('Error', 'error', { empty: 'site', fallback: '#ef4444' }), colorField('Info', 'info', { empty: 'site', fallback: '#38bdf8' })));
+    root.append(h('div', { style: 'margin-top:10px' },
+      checkField('Use the accent colour on all buttons', 'accentButtons'), checkField('Match scrollbars to the theme', 'themedScrollbars'),
+      checkField('Auto-theme parts the site colours itself (recommended)', 'deepTheme'),
+      h('div', { class: 'hint' }, 'Finds panels, rows, badges and text the site paints with its own colours and recolours them to match. Brand colours, rank names and anything over an image are left alone.')));
+
+    root.append(h('h4', {}, 'Font'));
+    const fontSelect = h('select', { disabled: isLocked(), 'aria-label': 'Built-in font' },
+      FONT_STACKS.map(([value, label]) => h('option', { value }, label)));
+    fontSelect.value = FONT_STACKS.some(([value]) => value === cur().fontFamily) ? cur().fontFamily : '';
+    fontSelect.addEventListener('change', () => {
+      if (fontSelect.value) {
+        edit((d) => { d.fontFamily = fontSelect.value; });
+        customFont.value = '';
+      }
+    });
+    const customFont = h('input', { type: 'text', disabled: isLocked(), value: FONT_STACKS.some(([value]) => value === cur().fontFamily) ? '' : cur().fontFamily,
+      placeholder: 'Or enter a CSS font stack', 'aria-label': 'Custom font stack' });
+    customFont.addEventListener('input', () => {
+      fontSelect.value = '';
+      edit((d) => { d.fontFamily = cleanFont(customFont.value) || 'inherit'; }, 't:fontFamily');
+    });
+    root.append(labelled('Built-in font', fontSelect), labelled('Custom font stack', customFont));
+    root.append(numberField('Base font size (px)', 'fontSize', 0, 32, '0 = site default'));
+    return root;
+  }
+
+  /* ---- Areas tab -------------------------------------------------------- */
+  function seedValue(key) {
+    const p = cur(), c = palette(p);
+    return ({
+      backgroundColor: c.surface, color: p.text, borderColor: c.border, borderRadius: 6,
+      fontFamily: p.fontFamily && p.fontFamily !== 'inherit' ? p.fontFamily : 'system-ui, sans-serif',
+      fontSize: p.fontSize || 14, fontWeight: '600', hoverBackgroundColor: c.surface2, hoverColor: p.text
+    })[key];
+  }
+  function sectionProp(def, key) {
+    const spec = PROPS[key];
+    const vals = () => (cur().sections[def.id] || {});
+    const on = key in vals();
+    const enable = h('input', { type: 'checkbox', disabled: isLocked(), checked: on, 'aria-label': 'Override ' + spec.label });
+    const start = on ? vals()[key] : seedValue(key);
+    let control, read;
+    if (spec.type === 'color') { control = h('input', { type: 'color', value: hexOf(start, '#000000') }); read = () => control.value; }
+    else if (spec.type === 'text') { control = h('input', { type: 'text', class: 'mono', value: start || '' }); read = () => cleanFont(control.value); }
+    else if (spec.type === 'number') { control = h('input', { type: 'number', min: spec.min, max: spec.max, value: start }); read = () => cssNum(control.value, spec.min, spec.max, spec.min); }
+    else { control = h('select', {}, spec.options.map((o) => h('option', { value: o }, o))); control.value = String(start); read = () => control.value; }
+    control.disabled = isLocked() || !on;
+    const push = () => { const v = read(); if (v === '' || v == null) return; edit((d) => { d.sections[def.id] = Object.assign({}, d.sections[def.id], { [key]: v }); }, 's:' + def.id + key); };
+    control.addEventListener('input', push);
+    control.addEventListener('change', () => { push(); applyThemeSoon(true); });
+    enable.addEventListener('change', () => {
+      if (enable.checked) { control.value = seedValue(key); control.disabled = false; push(); }
+      else {
+        edit((d) => { const s = d.sections[def.id]; if (s) { delete s[key]; if (!Object.keys(s).length) delete d.sections[def.id]; } });
+      }
+      renderTab(true);
+    });
+    return h('div', { class: 'prop' }, h('label', { class: 'check', style: 'margin:0' }, enable, spec.label), h('div', { class: 'ctl' }, control));
+  }
+
+  const allSelectors = (def) => [...def.box, ...(def.text || []), ...(def.hideSel || [])];
+  function countOnPage(def) {
+    const sels = allSelectors(def);
+    if (!sels.length) return 0;
+    try { return document.querySelectorAll(sels.join(',')).length; } catch (e) { return 0; }
+  }
+
+  function tabSections() {
+    const root = h('div');
+    root.append(lockNote());
+    const search = h('input', { type: 'search', placeholder: 'Find an area…', value: areaFilter.text, 'aria-label': 'Find an area' });
+    const changedOnly = h('input', { type: 'checkbox', checked: areaFilter.changedOnly });
+    const pickBtn = h('button', { type: 'button', class: 'primary', disabled: false, onclick: startPicker, title: 'Click anything on the page to find which area controls it' }, '🎯 Pick on page');
+    root.append(h('div', { class: 'filters' }, search, pickBtn));
+    root.append(h('div', { class: 'filters' }, h('label', { class: 'check', style: 'margin:0' }, changedOnly, 'Only areas I changed'),
+      h('span', { class: 'hint' }, 'Tick a box to override that setting; untick to fall back to the theme.')));
+    const list = h('div');
+    root.append(list);
+
+    const draw = () => {
+      list.textContent = '';
+      const q = areaFilter.text.trim().toLowerCase();
+      let shown = 0;
+      SECTION_GROUPS.forEach((g) => {
+        const defs = SECTIONS.filter((d) => d.group === g && d.allow.length && (!q || d.label.toLowerCase().includes(q))
+          && (!areaFilter.changedOnly || Object.keys(cur().sections[d.id] || {}).some((k) => k !== 'hide')));
+        if (!defs.length) return;
+        list.append(h('h4', {}, g));
+        defs.forEach((def) => {
+          shown++;
+          const used = Object.keys(cur().sections[def.id] || {}).filter((k) => k !== 'hide').length;
+          const here = countOnPage(def) > 0;
+          const det = h('details', { open: openSections.has(def.id), 'data-area': def.id },
+            h('summary', {}, h('span', { class: 'nm' }, def.label),
+              used ? h('span', { class: 'used' }, '● ' + used) : null,
+              here ? null : h('span', { class: 'off', title: 'Nothing matching this area is on the current page. It may appear on other pages.' }, 'not on this page')),
+            h('div', { class: 'inner' }, ...def.allow.map((k) => sectionProp(def, k)),
+              h('div', { class: 'row', style: 'margin-top:8px' },
+                h('button', { type: 'button', class: 'mini', disabled: isLocked() || !used, onclick: () => {
+                  edit((d) => { const hide = (d.sections[def.id] || {}).hide; delete d.sections[def.id]; if (hide) d.sections[def.id] = { hide }; });
+                  renderTab(true);
+                } }, 'Reset this area'))));
+          det.addEventListener('toggle', () => { if (det.open) openSections.add(def.id); else openSections.delete(def.id); });
+          list.append(det);
+        });
+      });
+      if (!shown) list.append(h('div', { class: 'hint' }, 'No areas match.'));
+    };
+    search.addEventListener('input', () => { areaFilter.text = search.value; draw(); });
+    changedOnly.addEventListener('change', () => { areaFilter.changedOnly = changedOnly.checked; draw(); });
+    draw();
+    return root;
+  }
+
+  /* ---- Layout tab -------------------------------------------------------- */
+  function tabLayout() {
+    const root = h('div');
+    root.append(lockNote());
+    root.append(h('h4', {}, 'Shape and depth'));
+    root.append(rangeField('Corner radius', 'radius', -1, 40, (v) => (v < 0 ? 'site default' : v + 'px')));
+    root.append(rangeField('Panel opacity', 'panelOpacity', 20, 100, (v) => v + '%'));
+    root.append(rangeField('Panel blur (frosted glass)', 'panelBlur', 0, 40, (v) => (v ? v + 'px' : 'off')));
+    root.append(h('div', { class: 'hint' }, 'Blur is only visible when panel opacity is below 100% and there is something behind the panels.'));
+
+    root.append(h('h4', {}, 'Page background'));
+    const bgInput = h('input', { type: 'text', disabled: isLocked(), value: cur().bgImage, placeholder: 'https://… image, or linear-gradient(…)', class: 'mono', 'aria-label': 'Background image or gradient' });
+    const bgWarn = h('div', { class: 'warn-note' });
+    bgInput.addEventListener('input', () => {
+      const v = bgInput.value.trim();
+      bgWarn.textContent = v && !cleanBackground(v) ? 'Not accepted: use an https:// image address or a CSS gradient.' : '';
+      edit((d) => { d.bgImage = cleanBackground(v) ? v : ''; }, 't:bgImage');
+    });
+    root.append(labelled('Image address or gradient', bgInput), bgWarn);
+    root.append(h('div', { class: 'grid' }, selectField('Fit', 'bgSize', [['cover', 'Cover'], ['contain', 'Contain'], ['auto', 'Tile']]),
+      h('div', {}, h('div', { style: 'height:21px' }), checkField('Stay fixed when scrolling', 'bgFixed'))));
+
+    root.append(h('h4', {}, 'Logo'));
+    root.append(selectField('Which logo file to show', 'logoVariant', [['auto', 'Match the theme (light or dark logo)'], ['site', 'Leave to the site']]));
+
+    root.append(h('h4', {}, 'Size and spacing'));
+    root.append(numberField('Page width (px)', 'pageWidth', 0, 4000, '0 = site default'));
+    root.append(checkField('Compact mode (tighter rows and padding)', 'compactMode'));
+
+    root.append(h('h4', {}, 'Hide parts of the page'));
+    SECTIONS.filter((d) => d.hideLabel).forEach((def) => {
+      const input = h('input', { type: 'checkbox', disabled: isLocked(), checked: !!(cur().sections[def.id] || {}).hide });
+      input.addEventListener('change', () => edit((d) => {
+        const s = Object.assign({}, d.sections[def.id]);
+        if (input.checked) s.hide = true; else delete s.hide;
+        if (Object.keys(s).length) d.sections[def.id] = s; else delete d.sections[def.id];
+      }));
+      root.append(h('label', { class: 'check' }, input, def.hideLabel));
+    });
+    root.append(h('div', { class: 'hint' }, 'Hiding the top header also hides the Log out and light/dark buttons that live in it.'));
+    return root;
+  }
+
+  /* ---- Advanced tab ------------------------------------------------------ */
+  function tabAdvanced() {
+    const root = h('div');
+    root.append(lockNote());
+
+    root.append(h('h4', {}, 'Custom CSS (applied last)'));
+    const ta = h('textarea', { rows: '9', spellcheck: 'false', disabled: isLocked(), 'aria-label': 'Custom CSS' });
+    ta.value = cur().customCSS || '';
+    ta.addEventListener('input', () => edit((d) => { d.customCSS = ta.value; }, 'css'));
+    refreshers.push(() => { if (document.activeElement !== ta && ui.root.activeElement !== ta && ta.value !== cur().customCSS) ta.value = cur().customCSS || ''; });
+    root.append(ta);
+
+    root.append(h('h4', {}, 'Tools'));
+    root.append(h('div', { class: 'row' },
+      h('button', { type: 'button', onclick: () => copyText(buildCSS(cur()), 'Generated CSS copied.', 'Generated CSS') }, 'Copy generated CSS'),
+      h('button', { type: 'button', onclick: auditAreas }, 'Check areas on this page'),
+      h('button', { type: 'button', onclick: () => { scheduleScan(true); setTimeout(() => toast(deepSummary()), 700); } }, 'Re-scan page'),
+      h('button', { type: 'button', disabled: isLocked(), onclick: async () => {
+        if (!(await askConfirm('Reset to starter?', 'This only changes the preview. Press Save to keep it, or Revert / Undo to go back.', 'Reset', true))) return;
+        edit((d) => Object.assign(d, clone(DEFAULTS)));
+        renderTab(true);
+      } }, 'Reset to starter')));
+
+    root.append(h('h4', {}, 'Backup and sharing'));
+    root.append(h('div', { class: 'row' },
+      h('button', { type: 'button', disabled: isLocked(), onclick: () => exportThemes([activeName]) }, 'Export this theme'),
+      h('button', { type: 'button', onclick: () => exportThemes(Object.keys(presets).filter((n) => n !== LOCKED && !isBuiltinName(n))) }, 'Export all'),
+      h('button', { type: 'button', onclick: importFromPaste }, 'Import (paste)'),
+      h('button', { type: 'button', onclick: () => ui.fileInput.click() }, 'Import (file)')));
+    root.append(h('div', { class: 'hint', style: 'margin-top:10px' },
+      'Alt+Shift+T opens or closes this window, Esc closes it, Ctrl+Z / Ctrl+Y undo and redo. Drag the title bar to move it.'));
+    return root;
+  }
+
+  /* ---- export / import ----------------------------------------------------- */
+  async function exportThemes(names) {
+    const out = {};
+    names.forEach((n) => { if (n !== LOCKED && !isBuiltinName(n) && presets[n]) out[n] = n === activeName && dirty ? draft : presets[n]; });
+    if (!Object.keys(out).length) { toast('Nothing to export yet.'); return; }
+    const json = JSON.stringify({ app: 'digitalcore-theme-studio', schema: SCHEMA, presets: out }, null, 2);
+    const choice = await dialog({ title: 'Export', body: h('p', {}, Object.keys(out).length + ' theme(s) ready. Copy them, or save a .json file.'),
+      actions: [{ label: 'Cancel', value: null }, { label: 'Copy', value: 'copy' }, { label: 'Save file', kind: 'primary', value: 'file' }] });
+    if (choice === 'copy') copyText(json, 'Copied to the clipboard.', 'Exported themes');
+    else if (choice === 'file') downloadFile((names.length === 1 ? names[0].replace(/[^\w-]+/g, '_') : 'digitalcore-themes') + '.json', json);
+  }
+
+  async function importText(text) {
+    let data;
+    try { data = JSON.parse(text); } catch (e) { toast('That is not valid JSON.'); return; }
+    let incoming = data && typeof data === 'object' ? (data.presets && typeof data.presets === 'object' ? data.presets : data) : null;
+    if (incoming && !Array.isArray(incoming) && 'bg' in incoming && typeof incoming.bg === 'string') incoming = { 'Imported theme': incoming }; // a single bare preset
+    if (!incoming || Array.isArray(incoming)) { toast('That does not look like exported themes.'); return; }
+    const items = Object.entries(incoming).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v)).slice(0, 50)
+      .map(([name, v]) => ({ name: String(name).slice(0, 40) || 'Imported theme', p: normalize(v) }));
+    if (!items.length) { toast('No themes found in that text.'); return; }
+    const warn = [...new Set(items.flatMap((i) => risks(i.p).map((r) => `“${i.name}”: ${r}`)))];
+    const body = h('div', {}, h('p', {}, 'Import ' + items.length + ' theme(s): ' + items.map((i) => '“' + i.name + '”').join(', ') + '?'),
+      warn.length ? h('div', {}, h('p', {}, 'Heads up:'), h('ul', {}, warn.map((w) => h('li', {}, w)))) : null);
+    if (!(await dialog({ title: 'Import themes', body, actions: [{ label: 'Cancel', value: false }, { label: 'Import', kind: 'primary', value: true }] }))) return;
+    let first = null;
+    commit((all) => items.forEach((i) => { const n = uniqueIn(all, i.name === LOCKED ? 'Imported theme' : i.name); all[n] = i.p; first = first || n; }));
+    switchTo(first);
+    toast('Imported.');
+  }
+  async function importFromPaste() {
+    if (!(await confirmDiscard())) return;
+    const ta = h('textarea', { rows: '8', spellcheck: 'false', placeholder: 'Paste exported JSON here' });
+    const text = await dialog({ title: 'Import (paste)', body: ta, actions: [{ label: 'Cancel', value: null }, { label: 'Next', kind: 'primary', compute: () => ta.value.trim() || undefined }] });
+    if (text) importText(text);
+  }
+
+  /* ---- check which areas exist on this page ----------------------------------- */
+  const deepSummary = () => (draft && draft.deepTheme
+    ? `Auto-theming looked at ${deep.stats.elements} elements and adjusted ${deep.stats.bg} backgrounds, ${deep.stats.fg} text colours and ${deep.stats.bd} borders.`
+    : 'Auto-theming is switched off for this theme.');
+  function auditAreas() {
+    const list = h('div', { class: 'list' });
+    SECTIONS.forEach((def) => {
+      const n = countOnPage(def);
+      list.append(h('div', {}, h('span', {}, def.label), h('span', { class: n ? '' : 'none' }, n ? '✓ ' + n : 'none here')));
+    });
+    dialog({ title: 'Areas on this page', body: h('div', {}, h('p', {}, deepSummary()), h('p', {}, 'How many elements each area styles on ' + location.pathname + '. “none here” is normal for areas that live on other pages (browse, forums, profile…). Open those pages and run this again to check them.'), list),
+      actions: [{ label: 'Close', kind: 'primary', value: true }] });
+  }
+
+  /* ---- click-to-find-the-area picker ---------------------------------------- */
+  const describe = (el) => {
+    const cls = [...el.classList].filter((c) => /^[\w-]+$/.test(c) && !/^(?:sm|md|lg)$/.test(c)).slice(0, 4);
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls.map((c) => '.' + c).join('');
+  };
+  function startPicker() {
+    if (pickerActive) return;
+    pickerActive = true;
+    setOpen(false);
+    const hl = h('div', { class: 'hl' }), tip = h('div', { class: 'tip' });
+    const bar = h('div', { class: 'pickbar' }, 'Click an element to find its area. Esc cancels.');
+    const cursor = document.createElement('style');
+    cursor.textContent = 'html, html * { cursor: crosshair !important; }';
+    ui.root.append(hl, tip, bar);
+    document.documentElement.append(cursor);
+
+    const BLOCK = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart'];
+    const targetOf = (e) => (e.target && e.target !== ui.host && e.target.nodeType === 1 ? e.target : null);
+    const stop = (e) => { if (targetOf(e)) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); } };
+    const onMove = (e) => {
+      const el = targetOf(e);
+      if (!el) { hl.style.display = tip.style.display = 'none'; return; }
+      const r = el.getBoundingClientRect();
+      Object.assign(hl.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+      tip.textContent = describe(el);
+      Object.assign(tip.style, { display: 'block', left: clamp(r.left, 4, Math.max(4, innerWidth - 200)) + 'px', top: (r.top > 30 ? r.top - 26 : r.bottom + 4) + 'px' });
+    };
+    const finish = () => {
+      pickerActive = false;
+      document.removeEventListener('mousemove', onMove, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+      BLOCK.forEach((t) => document.removeEventListener(t, stop, true));
+      hl.remove(); tip.remove(); bar.remove(); cursor.remove();
+      setOpen(true);
+    };
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); } }
+    function onClick(e) {
+      const el = targetOf(e);
+      if (!el) return;
+      stop(e); finish(); showPicked(el);
+    }
+    document.addEventListener('mousemove', onMove, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey, true);
+    BLOCK.forEach((t) => document.addEventListener(t, stop, true));
+  }
+
+  function openArea(id) {
+    ui.tab = 'sections';
+    areaFilter.text = ''; areaFilter.changedOnly = false;
+    openSections.add(id);
+    renderTab();
+    const det = ui.body.querySelector('details[data-area="' + id + '"]');
+    if (det) { det.open = true; det.scrollIntoView({ block: 'center' }); }
+  }
+  async function showPicked(el) {
+    const direct = [], inside = [];
+    SECTIONS.forEach((def) => {
+      const sels = allSelectors(def);
+      if (!sels.length || !def.allow.length) return;
+      try {
+        const sel = sels.join(',');
+        if (el.matches(sel)) direct.push(def);
+        else if (el.closest(sel)) inside.push(def);
+      } catch (e) { /* ignore a selector this browser rejects */ }
+    });
+    // Often the colour you see comes from a parent: find the element that actually paints the background.
+    let painter = null;
+    for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+      const c = parseCSSColor(getComputedStyle(p).backgroundColor);
+      if (c && c.a > 0.02) { painter = p; break; }
+    }
+    let closeDlg = null;
+    const chips = (defs) => h('div', { class: 'chips' }, defs.map((d) => h('button', { type: 'button', class: 'mini primary', onclick: () => closeDlg && closeDlg('area:' + d.id) }, d.label)));
+    const fixes = painter && !isLocked() ? h('div', {}, h('p', {}, 'Background comes from ', h('span', { class: 'mono' }, describe(painter)),
+      ' (' + getComputedStyle(painter).backgroundColor + '). Recolour everything matching it:'),
+      h('div', { class: 'chips' }, [['Page', 'bg'], ['Panel', 'surface'], ['Raised', 'surface2'], ['Accent', 'accent']].map(([label, v]) =>
+        h('button', { type: 'button', class: 'mini', onclick: () => closeDlg && closeDlg('fix:' + v) }, label)))) : null;
+    const tagged = el.getAttribute('data-dcts-bg') || el.getAttribute('data-dcts-fg') || el.hasAttribute('data-dcts-bd');
+    const body = h('div', {}, h('p', {}, h('span', { class: 'mono' }, describe(el))),
+      direct.length ? h('div', {}, h('p', {}, 'Styled directly by:'), chips(direct)) : h('p', {}, tagged ? 'No area covers this element, but auto-theming has adjusted it.' : 'No area covers this element, and auto-theming left it alone (it may be a brand colour or sit over an image).'),
+      inside.length ? h('div', {}, h('p', {}, 'Sits inside:'), chips(inside)) : null, fixes);
+    const act = await dialog({ title: 'Found it', body, ready: (c) => { closeDlg = c; },
+      actions: [{ label: 'Close', value: null }, { label: 'Add a custom CSS rule', kind: 'primary', value: 'css' }] });
+    if (typeof act === 'string' && act.startsWith('area:')) openArea(act.slice(5));
+    else if (typeof act === 'string' && act.startsWith('fix:')) {
+      const v = act.slice(4), sel = describe(painter);
+      edit((d) => { d.customCSS = (d.customCSS ? d.customCSS.replace(/\s*$/, '\n\n') : '') + `${sel} {\n  background-color: var(--dcts-${v}) !important;\n  background-image: none !important;\n}\n`; });
+      ui.tab = 'advanced'; renderTab(); toast('Rule added to Custom CSS.');
+    } else if (act === 'css') {
+      if (isLocked()) { toast('Create or pick your own theme first.'); return; }
+      const sel = describe(el);
+      edit((d) => { d.customCSS = (d.customCSS ? d.customCSS.replace(/\s*$/, '\n\n') : '') + sel + ' {\n  \n}\n'; });
+      ui.tab = 'advanced'; renderTab();
+    }
+  }
+
+  /* ---- header / tabs / chrome ----------------------------------------------- */
+  function renderTab(keepScroll) {
+    if (!ui.body) return;
+    const top = keepScroll ? ui.body.scrollTop : 0;
+    refreshers = [];
+    ui.body.textContent = '';
+    ui.body.append(({ theme: tabTheme, sections: tabSections, layout: tabLayout, advanced: tabAdvanced })[ui.tab]());
+    ui.body.scrollTop = top;
+    [...ui.tabsEl.children].forEach((b) => { const on = b.dataset.tab === ui.tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+    updateChrome();
+  }
+
+  function renderHead() {
+    ui.head.textContent = '';
+    const sel = h('select', { 'aria-label': 'Theme' }, Object.keys(presets).map((n) => h('option', { value: n, selected: n === activeName },
+      n === LOCKED ? 'Default' : presetDisplayName(n))));
+    sel.addEventListener('change', async () => {
+      if (!(await confirmDiscard())) { sel.value = activeName; return; }
+      switchTo(sel.value);
+    });
+    const onCb = h('input', { type: 'checkbox', checked: enabled });
+    onCb.addEventListener('change', () => { enabled = onCb.checked; GM_setValue(KEY_ENABLED, enabled); applyTheme(); });
+    ui.pal = h('span', { class: 'pal', 'aria-hidden': 'true', title: 'Background, panels, raised, accent, links' }, [0, 1, 2, 3, 4].map(() => h('i')));
+    ui.undoBtn = h('button', { type: 'button', class: 'mini', title: 'Undo (Ctrl+Z)', onclick: undo }, '↶ Undo');
+    ui.redoBtn = h('button', { type: 'button', class: 'mini', title: 'Redo (Ctrl+Y)', onclick: redo }, '↷ Redo');
+    ui.head.append(
+      h('div', { class: 'bar1' }, sel, ui.pal, h('label', { class: 'onoff', title: 'Turn the whole theme on or off' }, onCb, 'On')),
+      h('div', { class: 'bar2' },
+        h('button', { type: 'button', class: 'mini', disabled: isDefault(), title: 'Copy this theme under a new name', onclick: async () => {
+          const name = await askText('Duplicate theme', 'Name for the copy:', uniqueIn(presets, presetBaseName(activeName) + ' copy'), { ok: 'Duplicate', validate: nameCheck });
+          if (name) createPreset(name, draft);
+        } }, 'Duplicate'),
+        h('button', { type: 'button', class: 'mini', disabled: isLocked(), onclick: async () => {
+          const name = await askText('Rename theme', 'New name:', activeName, { ok: 'Rename', validate: (v) => (v === activeName ? '' : nameCheck(v)) });
+          if (!name || name === activeName) return;
+          const old = activeName;
+          commit((all) => { const rebuilt = {}; for (const [k, v] of Object.entries(all)) rebuilt[k === old ? name : k] = v; Object.keys(all).forEach((k) => delete all[k]); Object.assign(all, rebuilt); });
+          activeName = name; GM_setValue(KEY_ACTIVE, name); renderHead(); updateChrome();
+        } }, 'Rename'),
+        h('button', { type: 'button', class: 'mini danger', disabled: isLocked(), onclick: async () => {
+          if (!(await askConfirm('Delete theme?', 'Delete “' + activeName + '”? This cannot be undone.', 'Delete', true))) return;
+          const gone = activeName;
+          commit((all) => { delete all[gone]; });
+          dirty = false;
+          switchTo(Object.keys(presets).find((n) => n !== LOCKED) || LOCKED);
+        } }, 'Delete'),
+        h('span', { class: 'sp' }), ui.undoBtn, ui.redoBtn));
+  }
+  function renderAll() { renderHead(); renderTab(); }
+
+  /* ---- window position / dragging ------------------------------------------- */
+  function applyPos() {
+    const pos = readJSON(KEY_POS, null);
+    const w = ui.win.style;
+    w.left = w.right = w.top = w.bottom = '';
+    if (pos && typeof pos.left === 'number') {
+      w.left = clamp(pos.left, 0, Math.max(0, innerWidth - 120)) + 'px';
+      w.top = clamp(pos.top, 0, Math.max(0, innerHeight - 60)) + 'px';
+      w.bottom = 'auto';
+    } else if (pos && pos.side === 'right') { w.right = '16px'; w.left = 'auto'; w.bottom = '68px'; }
+  }
+  function enableDrag(handle) {
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button, a')) return;
+      const r = ui.win.getBoundingClientRect();
+      const dx = e.clientX - r.left, dy = e.clientY - r.top;
+      handle.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const left = clamp(ev.clientX - dx, 0, innerWidth - 80), top = clamp(ev.clientY - dy, 0, innerHeight - 40);
+        Object.assign(ui.win.style, { left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto' });
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up);
+        const b = ui.win.getBoundingClientRect();
+        GM_setValue(KEY_POS, JSON.stringify({ left: Math.round(b.left), top: Math.round(b.top) }));
+      };
+      handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up);
+    });
+  }
+
+  function setOpen(open) {
+    ui.win.classList.toggle('open', open);
+    ui.gear.setAttribute('aria-expanded', String(open));
+    if (open) applyPos();
+  }
+  const toggleWindow = () => { if (ui.win) setOpen(!ui.win.classList.contains('open')); };
+
+  function ensureNavButton() {
+    const navLinks = [...document.querySelectorAll('.dc-nav-shell .nav a')];
+    const collections = navLinks.find((a) => a.textContent.replace(/\s+/g, ' ').trim().toLowerCase() === 'collections')
+      || navLinks.find((a) => (a.getAttribute('href') || '').includes('/torrent-lists/community'));
+    const item = collections && collections.closest('li');
+    const list = item && item.parentElement;
+    if (!item || !list) return;
+    let entry = document.getElementById(NAV_ENTRY_ID);
+    if (!entry || entry.parentElement !== list) {
+      if (entry) entry.remove();
+      entry = document.createElement('li');
+      item.after(entry);
+    } else if (item.nextElementSibling !== entry) item.after(entry);
+    entry.id = NAV_ENTRY_ID;
+    entry.className = 'menu';
+    let link = entry.querySelector('a');
+    if (!link) { link = document.createElement('a'); entry.replaceChildren(link); }
+    link.href = '#';
+    link.style.setProperty('font-weight', '700', 'important');
+    const icon = document.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = '⚙';
+    icon.style.marginRight = '4px';
+    link.replaceChildren(icon, document.createTextNode('dc.theme'));
+    link.title = 'Open dc.theme';
+    link.setAttribute('role', 'button');
+    link.setAttribute('aria-label', 'Open dc.theme');
+    link.onclick = (event) => { event.preventDefault(); toggleWindow(); };
+  }
+
+  function buildUI() {
+    const stale = document.getElementById('dcts-host');
+    if (stale) { if (ui.host === stale) return; stale.remove(); } // a leftover from an old version or a saved page: rebuild
+    ui.host = document.createElement('div');
+    ui.host.id = 'dcts-host';
+    ui.root = ui.host.attachShadow({ mode: 'open' });
+    ui.themeStyle = h('style');
+    ui.root.append(h('style', {}, UI_CSS), ui.themeStyle);
+
+    ui.gear = h('button', { class: 'gear', type: 'button', title: 'dc.theme (Alt+Shift+T)', 'aria-label': 'Open dc.theme', 'aria-expanded': 'false', onclick: toggleWindow }, '⚙', h('span', { class: 'dot' }));
+    ui.head = h('div');
+    ui.tabsEl = h('div', { class: 'tabs', role: 'tablist' }, [['theme', 'Theme'], ['sections', 'Areas'], ['layout', 'Layout'], ['advanced', 'Advanced']]
+      .map(([id, label]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; renderTab(); } }, label)));
+    ui.tabsEl.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const tabs = [...ui.tabsEl.children], i = tabs.findIndex((b) => b.dataset.tab === ui.tab);
+      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      ui.tab = next.dataset.tab; renderTab(); next.focus();
+    });
+    ui.body = h('div', { class: 'body', role: 'tabpanel' });
+    ui.status = h('div', { class: 'st', role: 'status' });
+    ui.saveBtn = h('button', { type: 'button', class: 'ok', title: 'Keep these changes', onclick: save }, '✔ Save');
+    ui.revertBtn = h('button', { type: 'button', class: 'no', title: 'Throw away unsaved changes', onclick: revert }, '✖ Revert');
+    ui.cmpBtn = h('button', { type: 'button', class: 'cmp', title: 'Show the site without your theme (click again to switch back)', 'aria-pressed': 'false',
+      onclick: () => { comparing = !comparing; applyTheme(); updateChrome(); } }, '👁 Compare');
+    ui.foot = h('div', { class: 'ft' }, ui.status, ui.cmpBtn, ui.revertBtn, ui.saveBtn);
+    ui.fileInput = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
+    ui.fileInput.addEventListener('change', async () => {
+      const f = ui.fileInput.files && ui.fileInput.files[0];
+      ui.fileInput.value = '';
+      if (!f) return;
+      if (f.size > 2e6) { toast('That file is too large.'); return; }
+      if (!(await confirmDiscard())) return;
+      importText(await f.text());
+    });
+
+    const hd = h('div', { class: 'hd' }, h('div', { class: 'brand' },
+      h('b', {}, 'dc.theme'),
+      h('a', { class: 'discord', href: 'https://discord.com/users/879110873346605076', target: '_blank', rel: 'noopener noreferrer' }, 'my discord')),
+      h('button', { type: 'button', title: 'Dock to the other side', 'aria-label': 'Dock to the other side', onclick: () => {
+        const right = ui.win.style.right === '16px';
+        GM_setValue(KEY_POS, JSON.stringify({ side: right ? 'left' : 'right' }));
+        applyPos();
+      } }, '⇄'),
+      h('button', { type: 'button', title: 'Close', 'aria-label': 'Close', onclick: () => setOpen(false) }, '✕'));
+    enableDrag(hd);
+
+    ui.win = h('div', { class: 'win', role: 'region', 'aria-label': 'dc.theme' }, hd, ui.head, ui.tabsEl, ui.body, ui.foot, ui.fileInput);
+    ui.win.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase(), t = e.target.tagName;
+      if (t === 'INPUT' && e.target.type !== 'color' && e.target.type !== 'checkbox' && e.target.type !== 'range') return; // let text fields undo natively
+      if (t === 'TEXTAREA') return;
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+    });
+    ui.root.append(ui.gear, ui.win);
+    document.documentElement.appendChild(ui.host);
+    ensureNavButton();
+    applyPos();
+    renderAll();
+  }
+
+  function init() {
+    buildUI();
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey && e.shiftKey && (e.key === 'T' || e.key === 't')) { e.preventDefault(); toggleWindow(); }
+      else if (e.key === 'Escape' && !dialogs && !pickerActive && ui.win.classList.contains('open')) setOpen(false);
+    });
+    window.addEventListener('resize', () => { if (ui.win) applyPos(); });
+    window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+    if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('Open dc.theme', toggleWindow);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  /* ====================================================================
+   * 10. SYNC BETWEEN TABS
+   * ==================================================================== */
+  if (typeof GM_addValueChangeListener === 'function') {
+    const resync = (n, o, v, remote) => {
+      if (!remote) return;
+      if (n === KEY_CHRISTMAS) {
+        christmasVisible = GM_getValue(KEY_CHRISTMAS, true) !== false;
+        applyTheme();
+        if (ui.win) renderTab(true);
+        return;
+      }
+      if (dirty) { staleRemote = true; toast('Another tab changed your themes. Save or revert here to pick them up.'); return; }
+      presets = loadPresets().presets;
+      activeName = GM_getValue(KEY_ACTIVE, LOCKED);
+      if (!presets[activeName]) activeName = LOCKED;
+      enabled = GM_getValue(KEY_ENABLED, true) !== false;
+      christmasVisible = GM_getValue(KEY_CHRISTMAS, true) !== false;
+      loadDraft(); applyTheme();
+      if (ui.win) renderAll();
+    };
+    [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS].forEach((k) => GM_addValueChangeListener(k, resync));
+  }
+})();
