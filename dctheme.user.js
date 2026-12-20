@@ -3,6 +3,8 @@
 // @namespace    digitalcore-theme-studio
 // @version      1.4
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
+// @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
+// @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
 // @grant        GM_setValue
