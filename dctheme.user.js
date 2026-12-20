@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.2
+// @version      1.3
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
@@ -11,6 +11,8 @@
 // @grant        GM_registerMenuCommand
 // @run-at       document-start
 // @noframes
+// @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
+// @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // ==/UserScript==
 
 (function () {
