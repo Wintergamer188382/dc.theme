@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.0
+// @version      1.1
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
@@ -471,6 +471,18 @@ ${ROOT_SEL} {
   --dcts-info-border: ${mix(c.border, infoColor, 0.45)};
   --dcts-info-text: ${infoText};
   --dcts-surface3: ${mix(c.surface2, p.text, 0.1)}; --dcts-sunk: ${mix(p.bg, '#000000', dark ? 0.4 : 0.05)}; --dcts-page-fill: ${bgImage ? 'transparent' : p.bg};
+  --dc-bg: ${p.bg} !important; --dc-bg-outer: ${c.surface} !important;
+  --dc-surface-0: ${c.surface} !important; --dc-surface-1: ${surfaceBlend} !important;
+  --dc-surface-2: ${c.surface2} !important; --dc-surface-3: ${mix(c.surface2, p.text, 0.1)} !important;
+  --dc-border: ${c.border} !important; --dc-border-strong: ${mix(c.border, p.text, 0.2)} !important;
+  --dc-text: ${p.text} !important; --dc-text-soft: ${mix(p.text, p.bg, 0.2)} !important;
+  --dc-text-muted: ${c.muted} !important; --dc-muted: ${c.muted} !important;
+  --dc-link: ${p.link} !important; --dc-link-hover: ${mix(p.link, p.text, dark ? 0.2 : 0.1)} !important;
+  --dc-hover: ${mix(c.surface2, p.text, 0.1)} !important; --dc-btn-border: ${c.border} !important;
+  --dc-panel-head-top: ${mix(c.surface2, p.text, 0.1)} !important; --dc-panel-head-bottom: ${c.surface} !important;
+${p.radius >= 0 ? `  --dc-radius: ${Number(p.radius)}px !important;` : ''}
+${p.fontFamily && p.fontFamily !== 'inherit' ? `  --dc-font: ${p.fontFamily} !important; --dc-display: ${p.fontFamily} !important;` : ''}
+${p.pageWidth > 0 ? `  --dc-page-width: ${Number(p.pageWidth)}px !important; --dc-site-width: ${Number(p.pageWidth)}px !important; --dc-site-half: ${Number(p.pageWidth) / 2}px !important;` : ''}
   --ui-bg: ${p.bg} !important;
   --ui-bg-muted: ${c.surface} !important;
   --ui-bg-elevated: ${c.surface2} !important;
@@ -637,6 +649,37 @@ body { line-height: 1.3 !important; }
     }
 
     if (p.deepTheme) css.push(deepCSS());
+    css.push(`
+/* ---- torrent detail page ---- */
+html body #__nuxt .torrent-hero-card::before {
+  background:
+    radial-gradient(circle at 72% 24%, color-mix(in srgb, var(--dcts-accent) 18%, transparent), transparent 24%),
+    linear-gradient(90deg, color-mix(in srgb, var(--dcts-bg) 88%, transparent), color-mix(in srgb, var(--dcts-bg) 62%, transparent) 52%, color-mix(in srgb, var(--dcts-bg) 84%, transparent)) !important;
+}
+html body #__nuxt :is(.torrent-info-card, .torrent-media-panel, .media-info-section, .torrent-descr, .pv-reply-card) {
+  background: var(--dcts-surface) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+html body #__nuxt .media-info-heading {
+  background: var(--dcts-surface2) !important; color: var(--dcts-text) !important;
+  border-color: var(--dcts-border) !important;
+}
+html body #__nuxt .media-info-value { color: var(--dcts-text) !important; }
+html body #__nuxt .media-info-label,
+html body #__nuxt .torrent-descr-cell::before,
+html body #__nuxt .torrent-mediainfo-cell::before { color: var(--dcts-muted) !important; }
+html body #__nuxt .media-info-table td,
+html body #__nuxt .pv-reply-header,
+html body #__nuxt .torrent-hero-poster { border-color: var(--dcts-border) !important; }
+html body #__nuxt .torrent-hero-movie { color: var(--dcts-text) !important; }
+html body #__nuxt .pv-btn-primary,
+html body #__nuxt .torrent-action-download {
+  background: var(--dcts-button-accent) !important; background-image: none !important;
+  border-color: var(--dcts-button-accent) !important; color: var(--dcts-on-button-accent) !important;
+}
+html body #__nuxt .pv-btn-primary *,
+html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accent) !important; }
+`);
     SECTIONS.forEach((def) => { const s = sectionCSS(def, (p.sections || {})[def.id]); if (s) css.push(s); });
     css.push(p.customCSS || '');
     css.push(`${WRAP([USERNAMES])} {
@@ -718,7 +761,7 @@ body { line-height: 1.3 !important; }
   const pendingSandboxedFrames = new Set();
   let sandboxedFrameSyncTimer = 0;
   const SKIP_TAGS = /^(?:script|style|noscript|svg|link|meta|template|img|video|canvas|picture|iframe|br|hr|source)$/i;
-  const KEEP_TEXT = USERNAMES;
+  const KEEP_TEXT = `${USERNAMES}, .media-info-label, .pv-btn-primary, .pv-btn-primary *, .torrent-action-download, .torrent-action-download *`;
   const USERNAME_STYLE_PROPS = [
     ['color', '--dcts-site-user-color'], ['fontFamily', '--dcts-site-user-font-family'],
     ['fontSize', '--dcts-site-user-font-size'], ['fontWeight', '--dcts-site-user-font-weight'],
