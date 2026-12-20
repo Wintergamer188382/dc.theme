@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.1
+// @version      1.2
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
@@ -16,9 +16,7 @@
 (function () {
   'use strict';
 
-  /* ====================================================================
-   * 1. CONSTANTS & DATA MODEL
-   * ==================================================================== */
+  // 1. Constants and data model
   const KEY_V1 = 'dcts_presets_v1';          // previous versions (read once, never deleted)
   const KEY_DATA = 'dcts_data_v2';           // { schema: 2, presets: { name: preset } }
   const KEY_ACTIVE = 'dcts_active_preset_v1';
@@ -113,9 +111,7 @@
   };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  /* ====================================================================
-   * 2. VALUE CLEANING (everything that ends up in CSS goes through here)
-   * ==================================================================== */
+  // 2. Value cleaning
   const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
   const FUNC_COLOR = /^(?:rgba?|hsla?)\(\s*[-\d.%\s,/]+\)$/i;
   function cleanColor(v) {
@@ -138,9 +134,7 @@
   const cssNum = (v, lo, hi, fallback) => { const n = Number(v); return Number.isFinite(n) ? clamp(n, lo, hi) : fallback; };
   const oneOf = (v, list, fallback) => (list.includes(v) ? v : fallback);
 
-  /* ====================================================================
-   * 3. COLOUR MATHS (OKLab mixing keeps hues clean on coloured themes)
-   * ==================================================================== */
+  // 3. Colour maths
   function parseHex(h) {
     const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(String(h || '').trim());
     if (!m) return null;
@@ -192,9 +186,8 @@
     };
   }
 
-  /* ====================================================================
-   * 4. SITE AREAS (verified against the saved page where marked ✔)
-   * ====================================================================
+  // 4. Site areas
+  /*
    * box  = elements that get background / border / radius
    * text = elements that get colour / font (defaults to box)
    * hideSel / hideLabel = what the Layout tab can hide
@@ -255,9 +248,7 @@
     hoverColor: { label: 'Text colour on hover', type: 'color', where: 'text' }
   };
 
-  /* ====================================================================
-   * 5. PRESET NORMALISING / MIGRATION
-   * ==================================================================== */
+  // 5. Preset normalising and migration
   function cleanSections(raw) {
     const out = {};
     if (!raw || typeof raw !== 'object') return out;
@@ -282,7 +273,7 @@
   // Turns anything (old versions, imports, hand edits) into a complete, valid preset.
   function normalize(raw) {
     const r = Object.assign({}, raw || {});
-    // --- v3/v4 migrations -------------------------------------------------
+    // v3/v4 migrations
     const OLD_HIDE = { hideHeader: 'header', hideNav: 'menu', hideFooter: 'footer', hideBanners: 'banners', hideDonate: 'donate', hideDecor: 'decor' };
     r.sections = Object.assign({}, r.sections);
     for (const [k, id] of Object.entries(OLD_HIDE)) if (r[k]) r.sections[id] = Object.assign({}, r.sections[id], { hide: true });
@@ -300,7 +291,7 @@
         return d.length ? `${o.selector} { ${d.map((x) => x + ' !important').join('; ')}; }\n` : '';
       }).join('');
     }
-    // --- field by field -----------------------------------------------------
+    // Field by field
     const d = DEFAULTS, p = {};
     p.bg = cleanColor(r.bg) || d.bg;
     p.text = cleanColor(r.text) || d.text;
@@ -331,15 +322,27 @@
   function risks(p) {
     const out = [];
     const css = p.customCSS || '';
-    if (/@import|url\s*\(/i.test(css)) out.push('its custom CSS can load remote files (this lets a third party see when you visit)');
+    if (/@import|url\s*\(/i.test(css)) out.push('its custom CSS contains link or import code');
     if (/display\s*:\s*none/i.test(css)) out.push('its custom CSS hides parts of the page');
-    if (p.bgImage && /^https?:/i.test(p.bgImage)) out.push('its background image loads from the internet');
     return out;
   }
 
-  /* ====================================================================
-   * 6. STORAGE
-   * ==================================================================== */
+  function containsOutsiderLinks(value) {
+    if (typeof value === 'string') {
+      if (/@import\b/i.test(value)) return true;
+      if (/(?:https?:)?\/\/|(?:ftp|blob|file):/i.test(value)) return true;
+      const urls = value.matchAll(/url\s*\(\s*(['"]?)(.*?)\1\s*\)/gi);
+      for (const match of urls) {
+        if (!/^data:/i.test(String(match[2]).trim())) return true;
+      }
+      return false;
+    }
+    if (Array.isArray(value)) return value.some(containsOutsiderLinks);
+    if (value && typeof value === 'object') return Object.values(value).some(containsOutsiderLinks);
+    return false;
+  }
+
+  // 6. Storage
   const readJSON = (key, fallback) => {
     try { const v = JSON.parse(GM_getValue(key, 'null')); return v == null ? fallback : v; } catch (e) { return fallback; }
   };
@@ -411,9 +414,8 @@
   function loadDraft() { draft = clone(presets[activeName]); dirty = false; undoStack = []; redoStack = []; }
   loadDraft();
 
-  /* ====================================================================
-   * 7. CSS GENERATION
-   * ====================================================================
+  // 7. CSS generation
+  /*
    * The site is a Nuxt UI app: classes such as bg-default / bg-elevated / text-default / ring-default
    * resolve to --ui-* variables, so overriding those re-themes everything built with them.
    * The site also has its own light / dark / dark-lite switch (html[data-ui-mode], html.light/.dark),
@@ -693,9 +695,7 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     return css.join('\n');
   }
 
-  /* ====================================================================
-   * 8. APPLYING THE THEME
-   * ==================================================================== */
+  // 8. Applying the theme
   const active = () => enabled && !isDefault() && !comparing;
   function ensureStyleTag() {
     let tag = document.getElementById(STYLE_ID);
@@ -737,9 +737,8 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
   }
 
 
-  /* ====================================================================
-   * 7b. AUTO-THEMING OF LEFTOVER PARTS
-   * ====================================================================
+  /*
+   * 7b. Auto-theming leftover parts
    * The site's own stylesheets colour many elements directly (start-page panels, shoutbox rows,
    * badges, poll bars …). Instead of guessing class names, this reads each element's real colours
    * with the theme switched off for a moment, works out what role it plays (page, panel, raised,
@@ -1330,29 +1329,27 @@ a { color: ${draft.link} !important; }`;
   window.addEventListener('load', () => { keepLast(); setTimeout(() => scheduleScan(true), 400); }); // again after the app has hydrated
   window.addEventListener('popstate', scheduleProfileMusicSync);
 
-  /* ====================================================================
-   * 9. STUDIO UI (shadow root: site CSS and theme CSS can never touch it)
-   * ==================================================================== */
+  // 9. Studio UI
   const UI_CSS = `
     :host { all: initial; color-scheme: inherit; }
     * { box-sizing: border-box; }
     :focus-visible { outline: 2px solid var(--studio-accent, #8fb4ff); outline-offset: 2px; }
-    .gear { position: fixed; left: 16px; bottom: 16px; width: 44px; height: 44px; border-radius: 50%;
+    .gear { position: fixed; left: 16px; bottom: 16px; width: 40px; height: 40px; border-radius: 8px;
       background: var(--studio-surface, #23252c); color: var(--studio-text, #fff);
       border: 1px solid var(--studio-border, #50535f); font: 20px/1 system-ui, sans-serif; cursor: pointer; z-index: 2147483647; padding: 0;
-      box-shadow: 0 2px 10px rgba(0,0,0,.5); display: grid; place-items: center; }
+      box-shadow: 0 3px 12px rgba(0,0,0,.38); display: grid; place-items: center; }
     .gear:hover { background: var(--studio-raised, #30333c); }
     .gear .dot { position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: #ffa726;
       border: 2px solid var(--studio-surface, #23252c); display: none; }
     .gear.dirty .dot { display: block; }
     .win { position: fixed; left: 16px; bottom: 68px; width: 392px; max-width: calc(100vw - 16px);
       height: min(680px, calc(100vh - 84px)); display: none; flex-direction: column; background: var(--studio-bg, #1b1c21); color: var(--studio-text, #e7e8ee);
-      border: 1px solid var(--studio-border, #353844); border-radius: 12px; font: 13px/1.45 var(--studio-font, system-ui, -apple-system, "Segoe UI", sans-serif); z-index: 2147483647;
-      box-shadow: 0 12px 40px rgba(0,0,0,.6); overflow: hidden; }
+      border: 1px solid var(--studio-border, #353844); border-radius: 8px; font: 13px/1.45 var(--studio-font, system-ui, -apple-system, "Segoe UI", sans-serif); z-index: 2147483647;
+      box-shadow: 0 8px 28px rgba(0,0,0,.52); overflow: hidden; }
     .win.open { display: flex; }
     @media (max-width: 520px) { .win { left: 8px !important; right: 8px !important; top: auto !important; bottom: 68px !important; width: auto !important; } }
     .hd { display: flex; align-items: center; gap: 6px; padding: 9px 8px 9px 14px; background: var(--studio-surface, #23252c); cursor: grab; user-select: none; touch-action: none; }
-    .hd b { flex: 1; font-size: 14px; letter-spacing: .01em; }
+    .hd b { flex: 1; font-size: 14px; }
     .hd .brand { display: flex; align-items: baseline; gap: 9px; flex: 1; min-width: 0; }
     .hd .brand b { flex: none; }
     .hd .discord { color: var(--studio-accent, #8fb4ff); font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; }
@@ -1365,9 +1362,9 @@ a { color: ${draft.link} !important; }`;
     .onoff { display: flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; cursor: pointer; }
     .bar2 { display: flex; gap: 6px; padding: 8px 10px; flex-wrap: wrap; align-items: center; }
     .bar2 .sp { flex: 1; }
-    .tabs { display: flex; border-bottom: 1px solid var(--studio-border, #353844); padding: 0 6px; }
-    .tabs button { flex: 1; background: none; border-radius: 0; padding: 9px 4px; border-bottom: 2px solid transparent; font-size: 12.5px; color: var(--studio-muted, #aeb2c0); }
-    .tabs button[aria-selected="true"] { color: var(--studio-text, #fff); border-bottom-color: var(--studio-accent, #8fb4ff); }
+    .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--studio-border, #353844); padding: 5px 6px 0; }
+    .tabs button { flex: 1; background: none; border-radius: 5px 5px 0 0; padding: 7px 4px 8px; border-bottom: 2px solid transparent; font-size: 12.5px; color: var(--studio-muted, #aeb2c0); }
+    .tabs button[aria-selected="true"] { color: var(--studio-text, #fff); background: var(--studio-raised, #353844); border-bottom-color: var(--studio-accent, #8fb4ff); }
     .body { flex: 1; overflow-y: auto; padding: 12px 14px 18px; position: relative; }
     .ft { display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: var(--studio-surface, #23252c); border-top: 1px solid var(--studio-border, #353844); }
     .ft .st { flex: 1; font-size: 11.5px; color: var(--studio-muted, #aeb2c0); min-width: 0; }
@@ -1385,19 +1382,19 @@ a { color: ${draft.link} !important; }`;
     .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; align-items: center; }
     .check { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; cursor: pointer; }
     input[type=text], input[type=search], input[type=number], select, textarea { width: 100%; background: var(--studio-input, #111216); color: var(--studio-text, #eee); border: 1px solid var(--studio-border, #484c5a);
-      border-radius: 6px; padding: 6px 8px; font: inherit; }
+      border-radius: 4px; padding: 6px 8px; font: inherit; }
     textarea { font: 11.5px/1.45 ui-monospace, Consolas, monospace; resize: vertical; }
     input[type=range] { width: 100%; }
     input[type=color] { width: 100%; height: 30px; padding: 0; border: 1px solid var(--studio-border, #484c5a); background: none; cursor: pointer; border-radius: 5px; }
     input:disabled, select:disabled, button:disabled, textarea:disabled { opacity: .4; cursor: not-allowed; }
-    button { padding: 6px 10px; background: var(--studio-raised, #353844); color: var(--studio-text, #fff); border: 0; border-radius: 6px; cursor: pointer; font: 12px system-ui, sans-serif; }
+    button { padding: 6px 10px; background: var(--studio-raised, #353844); color: var(--studio-text, #fff); border: 0; border-radius: 4px; cursor: pointer; font: 12px system-ui, sans-serif; }
     button:hover:not(:disabled) { filter: brightness(1.2); }
     button.danger { background: #8b2f2f; } button.mini { padding: 3px 8px; font-size: 11.5px; }
     button.primary { background: var(--studio-button-accent, #4a63d8); color: var(--studio-on-button-accent, #fff); }
     .hint { font-size: 11.5px; color: var(--studio-muted, #9a9eac); font-weight: 400; }
     .warn-note { font-size: 11.5px; color: #ffb74d; margin-top: 6px; }
     .lock { background: var(--studio-surface, #3a341f); border: 1px solid var(--studio-border, #6b5b20); border-radius: 8px; padding: 9px 10px; margin-bottom: 12px; font-size: 12px; }
-    details { border: 1px solid var(--studio-border, #353844); border-radius: 8px; margin-bottom: 6px; background: var(--studio-surface, #20222a); }
+    details { border: 1px solid var(--studio-border, #353844); border-radius: 5px; margin-bottom: 6px; background: var(--studio-surface, #20222a); }
     summary { cursor: pointer; padding: 8px 10px; display: flex; align-items: center; gap: 8px; list-style: none; }
     summary::-webkit-details-marker { display: none; }
     summary::before { content: '▸'; color: var(--studio-muted, #9a9eac); } details[open] > summary::before { content: '▾'; }
@@ -1413,8 +1410,8 @@ a { color: ${draft.link} !important; }`;
     .filters input[type=search] { flex: 1; }
     .toast { position: absolute; left: 14px; right: 14px; bottom: 10px; background: var(--studio-surface2, #2f3340); color: var(--studio-text, #fff); border: 1px solid var(--studio-border, #484c5a); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.4); z-index: 5; }
     .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 2147483647; padding: 12px; }
-    .dlg { width: min(420px, 100%); max-height: calc(100vh - 24px); overflow: auto; background: var(--studio-bg, #1b1c21); color: var(--studio-text, #e7e8ee); border: 1px solid var(--studio-border, #484c5a); border-radius: 12px;
-      padding: 16px; font: 13px/1.45 system-ui, sans-serif; box-shadow: 0 16px 50px rgba(0,0,0,.7); }
+    .dlg { width: min(420px, 100%); max-height: calc(100vh - 24px); overflow: auto; background: var(--studio-bg, #1b1c21); color: var(--studio-text, #e7e8ee); border: 1px solid var(--studio-border, #484c5a); border-radius: 8px;
+      padding: 16px; font: 13px/1.45 system-ui, sans-serif; box-shadow: 0 10px 36px rgba(0,0,0,.62); }
     .dlg h3 { margin: 0 0 8px; font-size: 15px; }
     .dlg p { margin: 0 0 10px; color: var(--studio-text, #cfd2dc); }
     .dlg .err { color: #ff8a80; font-size: 12px; min-height: 16px; margin-top: 4px; }
@@ -1454,7 +1451,7 @@ a { color: ${draft.link} !important; }`;
   const openSections = new Set();
   const areaFilter = { text: '', changedOnly: false };
 
-  /* ---- toast & dialogs (replace prompt / confirm / alert) -------------- */
+  // Toast and dialogs
   let toastTimer = 0;
   function toast(msg) {
     if (!ui.win) return;
@@ -1521,7 +1518,7 @@ a { color: ${draft.link} !important; }`;
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  /* ---- editing, history, saving ---------------------------------------- */
+  // Editing, history and saving
   function syncStudioTheme() {
     if (!ui.themeStyle || !draft) return;
     if (isDefault()) {
@@ -1633,7 +1630,7 @@ a { color: ${draft.link} !important; }`;
     : v.length > 40 ? 'Keep it under 40 characters.'
     : Object.prototype.hasOwnProperty.call(presets, v) ? 'A theme with that name already exists.' : '';
 
-  /* ---- form controls --------------------------------------------------- */
+  // Form controls
   const labelled = (text, control, extra) => h('label', { class: 'f' }, h('span', { class: 't' }, text, extra || ''), control);
   const hexOf = (c, fb) => (parseHex(c) ? toHex(parseHex(c)) : fb);
 
@@ -1679,7 +1676,7 @@ a { color: ${draft.link} !important; }`;
     isDefault() ? ' is the original site and cannot be changed. Choose Duplicate above to create an editable copy, or pick a built-in theme below.'
       : ' is ready to use and read-only. Choose Duplicate above to make an editable copy.') : null);
 
-  /* ---- Theme tab -------------------------------------------------------- */
+  // Theme tab
   function tabTheme() {
     const root = h('div');
     const christmasToggle = h('input', { type: 'checkbox', checked: christmasVisible, 'aria-label': 'Show Christmas decorations' });
@@ -1757,7 +1754,7 @@ a { color: ${draft.link} !important; }`;
     return root;
   }
 
-  /* ---- Areas tab -------------------------------------------------------- */
+  // Areas tab
   function seedValue(key) {
     const p = cur(), c = palette(p);
     return ({
@@ -1845,7 +1842,7 @@ a { color: ${draft.link} !important; }`;
     return root;
   }
 
-  /* ---- Layout tab -------------------------------------------------------- */
+  // Layout tab
   function tabLayout() {
     const root = h('div');
     root.append(lockNote());
@@ -1888,7 +1885,7 @@ a { color: ${draft.link} !important; }`;
     return root;
   }
 
-  /* ---- Advanced tab ------------------------------------------------------ */
+  // Advanced tab
   function tabAdvanced() {
     const root = h('div');
     root.append(lockNote());
@@ -1922,7 +1919,7 @@ a { color: ${draft.link} !important; }`;
     return root;
   }
 
-  /* ---- export / import ----------------------------------------------------- */
+  // Export and import
   async function exportThemes(names) {
     const out = {};
     names.forEach((n) => { if (n !== LOCKED && !isBuiltinName(n) && presets[n]) out[n] = n === activeName && dirty ? draft : presets[n]; });
@@ -1941,8 +1938,20 @@ a { color: ${draft.link} !important; }`;
     if (incoming && !Array.isArray(incoming) && 'bg' in incoming && typeof incoming.bg === 'string') incoming = { 'Imported theme': incoming }; // a single bare preset
     if (!incoming || Array.isArray(incoming)) { toast('That does not look like exported themes.'); return; }
     const items = Object.entries(incoming).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v)).slice(0, 50)
-      .map(([name, v]) => ({ name: String(name).slice(0, 40) || 'Imported theme', p: normalize(v) }));
+      .map(([name, v]) => ({ name: String(name).slice(0, 40) || 'Imported theme', p: normalize(v), raw: v }));
     if (!items.length) { toast('No themes found in that text.'); return; }
+    const blocked = items.filter((i) => containsOutsiderLinks(i.raw));
+    if (blocked.length) {
+      await dialog({
+        title: 'Import blocked',
+        body: h('div', {},
+          h('p', {}, 'The following theme(s) contain outsider links or import code and were not imported: ' +
+            blocked.map((i) => '“' + i.name + '”').join(', ') + '.'),
+          h('p', {}, 'Presets from other people can contain malicious code or links. Only import presets you trust and that contain no outsider links.')),
+        actions: [{ label: 'Close', kind: 'primary', value: true }]
+      });
+      return;
+    }
     const warn = [...new Set(items.flatMap((i) => risks(i.p).map((r) => `“${i.name}”: ${r}`)))];
     const body = h('div', {}, h('p', {}, 'Import ' + items.length + ' theme(s): ' + items.map((i) => '“' + i.name + '”').join(', ') + '?'),
       warn.length ? h('div', {}, h('p', {}, 'Heads up:'), h('ul', {}, warn.map((w) => h('li', {}, w)))) : null);
@@ -1959,7 +1968,7 @@ a { color: ${draft.link} !important; }`;
     if (text) importText(text);
   }
 
-  /* ---- check which areas exist on this page ----------------------------------- */
+  // Check areas on this page
   const deepSummary = () => (draft && draft.deepTheme
     ? `Auto-theming looked at ${deep.stats.elements} elements and adjusted ${deep.stats.bg} backgrounds, ${deep.stats.fg} text colours and ${deep.stats.bd} borders.`
     : 'Auto-theming is switched off for this theme.');
@@ -1973,7 +1982,7 @@ a { color: ${draft.link} !important; }`;
       actions: [{ label: 'Close', kind: 'primary', value: true }] });
   }
 
-  /* ---- click-to-find-the-area picker ---------------------------------------- */
+  // Element picker
   const describe = (el) => {
     const cls = [...el.classList].filter((c) => /^[\w-]+$/.test(c) && !/^(?:sm|md|lg)$/.test(c)).slice(0, 4);
     return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls.map((c) => '.' + c).join('');
@@ -2071,7 +2080,7 @@ a { color: ${draft.link} !important; }`;
     }
   }
 
-  /* ---- header / tabs / chrome ----------------------------------------------- */
+  // Header, tabs and chrome
   function renderTab(keepScroll) {
     if (!ui.body) return;
     const top = keepScroll ? ui.body.scrollTop : 0;
@@ -2121,7 +2130,7 @@ a { color: ${draft.link} !important; }`;
   }
   function renderAll() { renderHead(); renderTab(); }
 
-  /* ---- window position / dragging ------------------------------------------- */
+  // Window position and dragging
   function applyPos() {
     const pos = readJSON(KEY_POS, null);
     const w = ui.win.style;
@@ -2264,9 +2273,7 @@ a { color: ${draft.link} !important; }`;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
-  /* ====================================================================
-   * 10. SYNC BETWEEN TABS
-   * ==================================================================== */
+  // 10. Sync between tabs
   if (typeof GM_addValueChangeListener === 'function') {
     const resync = (n, o, v, remote) => {
       if (!remote) return;
