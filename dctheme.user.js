@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         DigitalCore Theme Studio
+// @name         dc.theme
 // @namespace    digitalcore-theme-studio
 // @version      1.0
-// @description  Theme studio for digitalcore.club: templates, per-area styling, live preview, undo/redo, element picker, safe import/export
+// @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
 // @grant        GM_setValue
@@ -36,7 +36,7 @@
       GM_setValue(KEY_OLD_PROFILE_AUDIO, '');
       GM_setValue(KEY_PROFILE_AUDIO_CLEANUP, true);
     } catch (error) {
-      console.warn('[Theme Studio] Could not clear the old locally stored profile MP3:', error);
+      console.warn('[dc.theme] Could not clear the old locally stored profile MP3:', error);
     }
   }
 
@@ -585,6 +585,14 @@ ${FEATURED_BANNERS.map((selector) => `${selector} a`).join(', ')} { color: var(-
 .sceditor-button:hover, .sceditor-button.active {
   background-color: var(--dcts-surface2) !important; border-color: var(--dcts-border) !important;
 }
+html body #__nuxt .sceditor-container.dc-bbcode-editor {
+  background-color: var(--dcts-surface) !important; background-image: none !important;
+  color: var(--dcts-text) !important; border-color: var(--dcts-border) !important;
+}
+html body #__nuxt .dc-bbcode-editor iframe,
+html body #__nuxt .dc-bbcode-editor textarea {
+  background: var(--dcts-surface-solid) !important; color: var(--dcts-text) !important;
+}
 
 /* ---- links: :where() keeps the exclusions at zero specificity so nav / button rules still win ---- */
 html body a:where(:not(${LINK_EXCLUDE})),
@@ -700,7 +708,7 @@ body { line-height: 1.3 !important; }
   const NT = '*, *::before, *::after { transition: none !important; }'; // stops fades while we sample / restore
   const SKIP_SUBTREE = '.poster-overlay, .dc-christmas-decor, .dc-christmas-logo-decor, .dc-ambient, .dc-logo-link, [data-slot="viewport"], #dcts-host, #dcts-profile-music';
   const KEEP_SEMANTIC_GRADIENTS = '[class*="success"], [class*="warning"], [class*="error"], [class*="danger"], [class*="info"], [class*="badge-"], [class*="-badge "], [class$="-badge"], .label, .daily-bonus-status-item, .rating-star, .progress, .progress-meter';
-  const EDITOR_FRAME_SELECTOR = 'iframe[title="Visual BBCode editor"], .sceditor-container iframe';
+  const EDITOR_FRAME_SELECTOR = 'iframe[title="Visual BBCode editor"], .sceditor-container iframe, .dc-bbcode-editor iframe';
   const EDITOR_FRAME_STYLE_ID = 'dcts-editor-theme-style';
   const editorFrames = new WeakSet();
   const sandboxedEditorFrames = new WeakSet();
@@ -872,7 +880,7 @@ body { line-height: 1.3 !important; }
         else captureUsernameStyles(root);
       }
     } catch (e) {
-      console.warn('[Theme Studio] auto-theming skipped:', e);
+      console.warn('[dc.theme] auto-theming skipped:', e);
     } finally {
       tag.textContent = saved + NT;                    // back to the theme in the same frame: nothing is painted in between
     }
@@ -996,7 +1004,7 @@ a { color: ${draft.link} !important; }`;
         doc = frame.contentDocument || frame.contentWindow.document;
       } catch (error) {
         if (!warnedEditorFrames.has(frame)) {
-          console.warn('[Theme Studio] Unable to theme the embedded forum editor:', error);
+          console.warn('[dc.theme] Unable to theme the embedded forum editor:', error);
           warnedEditorFrames.add(frame);
         }
         continue;
@@ -1039,10 +1047,10 @@ a { color: ${draft.link} !important; }`;
     try {
       const closing = ctx.close();
       if (closing && typeof closing.catch === 'function') {
-        closing.catch((error) => console.warn('[Theme Studio] Could not close profile music audio:', error));
+        closing.catch((error) => console.warn('[dc.theme] Could not close profile music audio:', error));
       }
     } catch (error) {
-      console.warn('[Theme Studio] Could not close profile music audio:', error);
+      console.warn('[dc.theme] Could not close profile music audio:', error);
     }
   }
   function stopProfileMusic(updateUI = true) {
@@ -1084,7 +1092,7 @@ a { color: ${draft.link} !important; }`;
     if (!isOwnerProfile() || profileMusicContext) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
-      console.warn('[Theme Studio] Web Audio is not supported in this browser.');
+      console.warn('[dc.theme] Web Audio is not supported in this browser.');
       return;
     }
 
@@ -1184,7 +1192,7 @@ a { color: ${draft.link} !important; }`;
       setProfileMusicUI(true);
     } catch (error) {
       const isCurrentRun = run === profileMusicRun && ctx === profileMusicContext;
-      console.error('[Theme Studio] Could not start profile music:', error);
+      console.error('[dc.theme] Could not start profile music:', error);
       if (isCurrentRun) {
         profileMusicContext = null;
         profileMusicRun++;
@@ -1876,11 +1884,11 @@ a { color: ${draft.link} !important; }`;
     const out = {};
     names.forEach((n) => { if (n !== LOCKED && !isBuiltinName(n) && presets[n]) out[n] = n === activeName && dirty ? draft : presets[n]; });
     if (!Object.keys(out).length) { toast('Nothing to export yet.'); return; }
-    const json = JSON.stringify({ app: 'digitalcore-theme-studio', schema: SCHEMA, presets: out }, null, 2);
+    const json = JSON.stringify({ app: 'dc.theme', schema: SCHEMA, presets: out }, null, 2);
     const choice = await dialog({ title: 'Export', body: h('p', {}, Object.keys(out).length + ' theme(s) ready. Copy them, or save a .json file.'),
       actions: [{ label: 'Cancel', value: null }, { label: 'Copy', value: 'copy' }, { label: 'Save file', kind: 'primary', value: 'file' }] });
     if (choice === 'copy') copyText(json, 'Copied to the clipboard.', 'Exported themes');
-    else if (choice === 'file') downloadFile((names.length === 1 ? names[0].replace(/[^\w-]+/g, '_') : 'digitalcore-themes') + '.json', json);
+    else if (choice === 'file') downloadFile((names.length === 1 ? names[0].replace(/[^\w-]+/g, '_') : 'dc.theme-presets') + '.json', json);
   }
 
   async function importText(text) {
