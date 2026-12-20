@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.3
+// @version      1.4
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @match        https://digitalcore.club/*
 // @match        https://www.digitalcore.club/*
@@ -11,8 +11,6 @@
 // @grant        GM_registerMenuCommand
 // @run-at       document-start
 // @noframes
-// @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
-// @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // ==/UserScript==
 
 (function () {
@@ -1311,6 +1309,319 @@ a { color: ${draft.link} !important; }`;
     }, 80);
   }
 
+  // hint: ↑↑↓↓←→←→
+  let doomHost = null, doomContext = null, doomTimer = 0, doomRun = 0;
+  let doomInvaderHost = null, doomInvaderFrame = 0;
+  const doomKonami = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight'];
+  let doomKonamiIndex = 0;
+
+  function isProfilePage() {
+    const parts = location.pathname.split('/').filter(Boolean);
+    const offset = /^[a-z]:$/i.test(parts[0] || '') ? 1 : 0;
+    return (parts[offset] || '').toLowerCase() === 'user';
+  }
+
+  function stopDoomMusic(updateUI = true) {
+    doomRun++;
+    clearInterval(doomTimer);
+    doomTimer = 0;
+    const ctx = doomContext;
+    doomContext = null;
+    if (ctx) {
+      try {
+        const closing = ctx.close();
+        if (closing && typeof closing.catch === 'function') closing.catch(() => {});
+      } catch (_) {}
+    }
+    if (updateUI && doomHost && doomHost.shadowRoot) {
+      const root = doomHost.shadowRoot;
+      root.querySelector('.doom-play').disabled = false;
+      root.querySelector('.doom-stop').disabled = true;
+    }
+  }
+
+  async function startDoomMusic() {
+    if (isProfilePage() || doomContext) return;
+    try {
+      const ctx = new AudioContext();
+      doomContext = ctx;
+      const run = ++doomRun;
+      await ctx.resume();
+      if (run !== doomRun || ctx !== doomContext) return;
+
+      const BPM = 220, LOOP = true, FIFTH = 0.45, beat = 60 / BPM;
+      const bars = "40,40,52,40,40,50,40,40;48,40,40,46,40,40,47,48;48,40,40,40+46;66,64,63,66,69,67,66,63,66,67,69,71,69,67,66,63;71,67,64,67,71,67,71,76,71,67,71,67,71,76,79,83;45,45,57,45,45,55,45,45;53,45,45,51,45,45,52,53;53,45,45,45+51;64,62,60,64,60,57,60,64,69,64,60,64,60,64,60,57;49,49,61,49,49,59,49,49;57,49,49,55,49,49,56,57;47,47,59,47,47,57,47,47;55,46,45,45+53;64,67,59,55,64,59,67,64,67,64,59,55,64,67,71,76;63,60,59,54,66,63,59,57,69,66,63,59,71,69,66,63;40,40,55,40,40,54,40,40;52,40,40,50,40,40,50,52;52,40,40,40+50;76,71,67,64,71,76,71,67,64,67,71,67,76,71,67,64;45,45,60,45,45,59,45,45;57,45,45,55,45,45,55,57;57,45,45,45+55;49,49,68,49,49,66,49,49;64,49,49,61,49,49,61,64;47,47,66,47,47,64,47,47;63,46,45,45+59;69,66,63,59,57,54,51,47,71,69,66,63,59,57,54,51"
+        .split(';').map(b => b.split(',').map((x, i, n) => n.length == 16 ? [i / 4, .25, [+x]] : [i / 2, x.includes('+') ? 2.5 : .5, x.split('+').map(Number)]));
+      const order = [0,1,0,2,0,1,0,2,0,1,0,2,0,1,0,3,0,1,0,2,0,1,0,4,5,6,5,7,5,6,5,8,0,1,0,2,0,1,0,2,9,10,11,12,0,1,0,13,0,1,0,2,0,1,0,14,15,16,15,17,15,16,15,18,19,20,19,21,19,20,19,8,15,16,15,17,15,16,15,17,22,23,24,25,15,16,15,26];
+      const comp = ctx.createDynamicsCompressor(), master = ctx.createGain();
+      master.gain.value = .35; comp.connect(master).connect(ctx.destination);
+      const amp = (gain, k, lp, mid) => {
+        const f = (type, hz, g = 0) => {
+          const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = hz; n.gain.value = g; return n;
+        };
+        const hp = f('highpass', 70), pre = ctx.createGain(), sh = ctx.createWaveShaper(), m = f('peaking', 900, mid), cab = f('lowpass', lp);
+        pre.gain.value = gain;
+        sh.curve = Float32Array.from({ length: 2048 }, (_, i) => Math.tanh((i / 1024 - 1) * k)); sh.oversample = '4x';
+        hp.connect(pre).connect(sh).connect(m).connect(cab).connect(comp);
+        return hp;
+      };
+      const heavy = amp(9, 2.2, 3600, 3), light = amp(2.5, 1.3, 2200, 0);
+      const pluck = (notes, t, len) => {
+        const dur = len * beat, short = len <= .5, g = ctx.createGain();
+        const [end, at] = short ? (notes[0] < 52 ? [.0008, .8] : [.02, .97]) : [.25, .97];
+        g.gain.setValueAtTime(.0001, t);
+        g.gain.linearRampToValueAtTime(1, t + .003);
+        g.gain.exponentialRampToValueAtTime(end, t + dur * at);
+        g.gain.linearRampToValueAtTime(.0001, t + dur);
+        g.connect(short ? heavy : light);
+        notes.flatMap(n => short && FIFTH ? [[n, 1], [n + 7, FIFTH]] : [[n, 1]]).forEach(([n, a]) => {
+          const vg = ctx.createGain(); vg.gain.value = a * .5; vg.connect(g);
+          [-6, 6].forEach(c => {
+            const o = ctx.createOscillator();
+            o.type = 'sawtooth'; o.frequency.value = 440 * 2 ** ((n - 69) / 12); o.detune.value = c;
+            if (!short) {
+              const l = ctx.createOscillator(), lg = ctx.createGain();
+              l.frequency.value = 5.5; lg.gain.value = 14; l.connect(lg).connect(o.detune); l.start(t + .15); l.stop(t + dur + .05);
+            }
+            o.connect(vg); o.start(t); o.stop(t + dur + .05);
+          });
+        });
+      };
+      let bar = 0, next = ctx.currentTime + .15;
+      const schedule = () => {
+        while (next < ctx.currentTime + 2) {
+          if (!LOOP && bar >= order.length) { clearInterval(doomTimer); return; }
+          bars[order[bar++ % order.length]].forEach(([s, l, n]) => pluck(n, next + s * beat, l));
+          next += 4 * beat;
+        }
+      };
+      schedule();
+      doomTimer = setInterval(schedule, 200);
+      if (doomHost && doomHost.shadowRoot) {
+        const root = doomHost.shadowRoot;
+        root.querySelector('.doom-play').disabled = true;
+        root.querySelector('.doom-stop').disabled = false;
+      }
+    } catch (error) {
+      console.warn('[dc.theme] Could not start the Konami easter egg:', error);
+      stopDoomMusic();
+    }
+  }
+
+  function showDoomBox() {
+    if (isProfilePage() || (doomHost && doomHost.isConnected)) return;
+    doomHost = document.createElement('div');
+    doomHost.id = 'dcts-konami';
+    const root = doomHost.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483645; }
+      .box { min-width: 150px; padding: 9px; border: 1px solid var(--dcts-border, #555); border-radius: 8px;
+        background: var(--dcts-surface, #20222a); box-shadow: 0 3px 14px #0008; color: var(--dcts-text, #eee);
+        font: 12px/1.35 system-ui, sans-serif; }
+      .title { display: block; margin-bottom: 7px; } .controls { display: flex; gap: 6px; }
+      button { min-width: 56px; padding: 5px 9px; border: 0; border-radius: 5px;
+        background: var(--dcts-surface2, #30333c); color: var(--dcts-text, #eee); cursor: pointer; }
+      button:disabled { opacity: .45; cursor: not-allowed; }
+    `;
+    const box = document.createElement('div'); box.className = 'box';
+    const title = document.createElement('span'); title.className = 'title'; title.textContent = 'Nice Try';
+    const controls = document.createElement('div'); controls.className = 'controls';
+    const play = document.createElement('button'); play.className = 'doom-play'; play.textContent = 'Play';
+    play.addEventListener('click', startDoomMusic);
+    const stop = document.createElement('button'); stop.className = 'doom-stop'; stop.textContent = 'Stop'; stop.disabled = true;
+    stop.addEventListener('click', () => stopDoomMusic());
+    controls.append(play, stop); box.append(title, controls); root.append(style, box); document.body.append(doomHost);
+  }
+
+  function playInvaderPop() {
+    try {
+      const ctx = new AudioContext();
+      ctx.resume();
+      const now = ctx.currentTime;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(.16, now);
+      gain.gain.exponentialRampToValueAtTime(.001, now + .22);
+      gain.connect(ctx.destination);
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(70, now + .18);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + .22);
+      const twinkle = ctx.createOscillator();
+      const twinkleGain = ctx.createGain();
+      twinkle.type = 'sine';
+      twinkle.frequency.setValueAtTime(880, now);
+      twinkle.frequency.exponentialRampToValueAtTime(440, now + .12);
+      twinkleGain.gain.setValueAtTime(.07, now);
+      twinkleGain.gain.exponentialRampToValueAtTime(.001, now + .12);
+      twinkle.connect(twinkleGain).connect(ctx.destination);
+      twinkle.start(now);
+      twinkle.stop(now + .13);
+      setTimeout(() => {
+        try {
+          const closing = ctx.close();
+          if (closing && typeof closing.catch === 'function') closing.catch(() => {});
+        } catch (_) {}
+      }, 350);
+    } catch (_) {}
+  }
+
+  function playInvaderVictory() {
+    try {
+      const ctx = new AudioContext();
+      ctx.resume();
+      const now = ctx.currentTime;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(.13, now);
+      gain.gain.exponentialRampToValueAtTime(.001, now + .75);
+      gain.connect(ctx.destination);
+      [523.25, 659.25, 783.99, 1046.5].forEach((frequency, i) => {
+        const osc = ctx.createOscillator();
+        const envelope = ctx.createGain();
+        const start = now + i * .13;
+        osc.type = i === 3 ? 'triangle' : 'square';
+        osc.frequency.value = frequency;
+        envelope.gain.setValueAtTime(.001, start);
+        envelope.gain.linearRampToValueAtTime(i === 3 ? .32 : .2, start + .015);
+        envelope.gain.exponentialRampToValueAtTime(.001, start + .22);
+        osc.connect(envelope).connect(gain);
+        osc.start(start);
+        osc.stop(start + .24);
+      });
+      setTimeout(() => {
+        try {
+          const closing = ctx.close();
+          if (closing && typeof closing.catch === 'function') closing.catch(() => {});
+        } catch (_) {}
+      }, 900);
+    } catch (_) {}
+  }
+
+  function stopDoomInvaders() {
+    cancelAnimationFrame(doomInvaderFrame);
+    doomInvaderFrame = 0;
+    if (doomInvaderHost) doomInvaderHost.remove();
+    doomInvaderHost = null;
+  }
+
+  function startDoomInvaders() {
+    if (isProfilePage() || (doomInvaderHost && doomInvaderHost.isConnected)) return;
+    doomInvaderHost = document.createElement('div');
+    doomInvaderHost.id = 'dcts-konami-invaders';
+    const root = doomInvaderHost.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; position: fixed; inset: 0; z-index: 2147483644; pointer-events: none; }
+      .invader { position: fixed; width: 34px; height: 34px; padding: 0; border: 0; background: transparent;
+        font-size: 27px; line-height: 34px; text-align: center; cursor: pointer; pointer-events: auto;
+        filter: drop-shadow(0 2px 2px #0008); user-select: none; }
+      .invader:active { transform: scale(.88); }
+      .spark { position: fixed; font-size: 16px; pointer-events: none; color: #ffd76a;
+        text-shadow: 0 0 5px #ff7657; animation: pop .48s ease-out forwards; }
+      @keyframes pop { from { transform: translate(-50%, -50%) scale(.7); opacity: 1; }
+        to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1.4); opacity: 0; } }
+    `;
+    root.appendChild(style);
+
+    const invaders = [];
+    for (let i = 0; i < 10; i++) {
+      const invader = document.createElement('button');
+      invader.type = 'button';
+      invader.className = 'invader';
+      invader.textContent = '👾';
+      invader.setAttribute('aria-label', 'Blow up invader');
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 10 + Math.random() * 8;
+      invaders.push({
+        el: invader,
+        x: 40 + Math.random() * Math.max(40, innerWidth - 80),
+        y: 40 + Math.random() * Math.max(40, innerHeight - 120),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed
+      });
+      root.appendChild(invader);
+    }
+
+    invaders.forEach((invader) => {
+      invader.el.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const rect = invader.el.getBoundingClientRect();
+        const left = rect.left + rect.width / 2;
+        const top = rect.top + rect.height / 2;
+        for (let i = 0; i < 9; i++) {
+          const spark = document.createElement('span');
+          spark.className = 'spark';
+          spark.textContent = i % 3 ? '✦' : '●';
+          spark.style.left = left + 'px';
+          spark.style.top = top + 'px';
+          const angle = i / 9 * Math.PI * 2;
+          const distance = 18 + Math.random() * 24;
+          spark.style.setProperty('--dx', Math.cos(angle) * distance + 'px');
+          spark.style.setProperty('--dy', Math.sin(angle) * distance + 'px');
+          root.appendChild(spark);
+          setTimeout(() => spark.remove(), 500);
+        }
+        invader.el.remove();
+        playInvaderPop();
+        if (!root.querySelector('.invader')) {
+          playInvaderVictory();
+          setTimeout(() => {
+            if (!root.querySelector('.invader')) stopDoomInvaders();
+          }, 550);
+        }
+      });
+    });
+
+    document.body.appendChild(doomInvaderHost);
+    let previous = performance.now();
+    const fly = (now) => {
+      if (isProfilePage()) { stopDoomInvaders(); return; }
+      const dt = Math.min(.032, (now - previous) / 1000);
+      previous = now;
+      for (const invader of invaders) {
+        if (!invader.el.isConnected) continue;
+        invader.x += invader.vx * dt;
+        invader.y += invader.vy * dt;
+        if (invader.x < 8 || invader.x > innerWidth - 42) invader.vx *= -1;
+        if (invader.y < 8 || invader.y > innerHeight - 42) invader.vy *= -1;
+        invader.x = Math.max(8, Math.min(innerWidth - 42, invader.x));
+        invader.y = Math.max(8, Math.min(innerHeight - 42, invader.y));
+        invader.el.style.left = invader.x + 'px';
+        invader.el.style.top = invader.y + 'px';
+      }
+      doomInvaderFrame = requestAnimationFrame(fly);
+    };
+    doomInvaderFrame = requestAnimationFrame(fly);
+  }
+
+  function syncDoomEasterEgg() {
+    if (!isProfilePage()) return;
+    stopDoomMusic(false);
+    stopDoomInvaders();
+    if (doomHost) { doomHost.remove(); doomHost = null; }
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (isProfilePage()) return;
+    const target = event.target;
+    if (target && ((typeof target.matches === 'function' && target.matches('input, textarea, select')) || target.isContentEditable)) return;
+    if (!doomKonami.includes(event.key)) return;
+    if (event.key === doomKonami[doomKonamiIndex]) {
+      doomKonamiIndex++;
+      if (doomKonamiIndex === doomKonami.length) {
+        doomKonamiIndex = 0;
+        showDoomBox();
+        startDoomInvaders();
+        startDoomMusic();
+      }
+    } else {
+      doomKonamiIndex = event.key === doomKonami[0] ? 1 : 0;
+    }
+  });
+
   applyTheme(); // document-start: no flash of the original theme
 
   // Keep our <style> alive and last in the cascade even if the app rebuilds <head> or <html>.
@@ -1325,11 +1636,12 @@ a { color: ${draft.link} !important; }`;
   const boot = () => {
     watchHead(); keepLast(); ensureNavButton(); syncEditorFrames(); startDeepObservers();
     document.querySelectorAll('[data-dcts-owner-rainbow]').forEach((el) => el.removeAttribute('data-dcts-owner-rainbow'));
-    syncProfileMusicWidget(); scheduleScan(true);
+    syncProfileMusicWidget(); syncDoomEasterEgg(); scheduleScan(true);
+    setInterval(syncDoomEasterEgg, 500);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
   window.addEventListener('load', () => { keepLast(); setTimeout(() => scheduleScan(true), 400); }); // again after the app has hydrated
-  window.addEventListener('popstate', scheduleProfileMusicSync);
+  window.addEventListener('popstate', () => { scheduleProfileMusicSync(); syncDoomEasterEgg(); });
 
   // 9. Studio UI
   const UI_CSS = `
