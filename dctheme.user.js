@@ -1633,7 +1633,7 @@ a { color: ${draft.link} !important; }`;
     return h('label', { class: 'check' }, input, text);
   }
   const lockNote = () => (isLocked() ? h('div', { class: 'lock' }, '🔒 ', h('b', {}, isDefault() ? 'Default' : 'Built-in theme'),
-    isDefault() ? ' is the original site and cannot be changed. Pick a template below, or choose a theme of your own from the list at the top.'
+    isDefault() ? ' is the original site and cannot be changed. Choose Duplicate above to create an editable copy, or pick a built-in theme below.'
       : ' is ready to use and read-only. Choose Duplicate above to make an editable copy.') : null);
 
   /* ---- Theme tab -------------------------------------------------------- */
@@ -2056,7 +2056,7 @@ a { color: ${draft.link} !important; }`;
     ui.head.append(
       h('div', { class: 'bar1' }, sel, ui.pal, h('label', { class: 'onoff', title: 'Turn the whole theme on or off' }, onCb, 'On')),
       h('div', { class: 'bar2' },
-        h('button', { type: 'button', class: 'mini', disabled: isDefault(), title: 'Copy this theme under a new name', onclick: async () => {
+        h('button', { type: 'button', class: 'mini', title: 'Copy this theme under a new name', onclick: async () => {
           const name = await askText('Duplicate theme', 'Name for the copy:', uniqueIn(presets, presetBaseName(activeName) + ' copy'), { ok: 'Duplicate', validate: nameCheck });
           if (name) createPreset(name, draft);
         } }, 'Duplicate'),
