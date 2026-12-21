@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.5
+// @version      1.6
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
@@ -51,7 +51,7 @@
     bgImage: '', bgSize: 'cover', bgFixed: true,
     logoVariant: 'auto',      // auto = match the logo to the theme, site = leave alone
     snatched: true, accentButtons: false, compactMode: false, themedScrollbars: true, deepTheme: true,
-    sections: {}, customCSS: ''
+    sections: {}, customCSS: '', siteColors: false
   });
 
   const TEMPLATES = [
@@ -67,6 +67,70 @@
     { name: 'Paper (light)', v: { bg: '#f5f1e8', text: '#2b2b2b', accent: '#b5472f', link: '#1d5fa8' } },
     { name: 'Clean light', v: { bg: '#f4f6fa', text: '#1f2430', accent: '#2563eb', link: '#1d4ed8' } }
   ];
+  const KEY_LAYOUT = 'dcts_experimental_layout_v1';
+  const LAYOUT_CSS = `
+/* colours follow the active theme; the fallbacks match the site itself */
+html body { --deck-line:var(--dcts-border,rgba(170,192,218,.14)); --deck-panel:var(--dcts-surface-solid,#0f1621); --deck-head:var(--dcts-surface2,#151e2d); --deck-over:var(--dcts-surface2,#182233); --deck-rail:var(--dcts-surface-solid,#0b111b); --deck-text:var(--dcts-text,#eef4fb); --deck-soft:var(--dcts-muted,#c3cedd); --deck-inset:var(--dcts-surface-solid,rgba(170,192,218,.045)); --deck-hover:var(--dcts-surface2,rgba(170,192,218,.10)); --deck-hi:var(--dcts-accent,#8fe0ff); }
+html[data-ui-mode="light"] body { --deck-line:var(--dcts-border,rgba(20,30,50,.14)); --deck-panel:var(--dcts-surface-solid,#ffffff); --deck-head:var(--dcts-surface2,#eef1f6); --deck-over:var(--dcts-surface2,#e6ebf3); --deck-rail:var(--dcts-surface-solid,#f7f9fc); --deck-text:var(--dcts-text,#1f2430); --deck-soft:var(--dcts-muted,#4b5563); --deck-inset:var(--dcts-surface-solid,rgba(20,30,50,.03)); --deck-hover:var(--dcts-surface2,rgba(20,30,50,.07)); --deck-hi:var(--dcts-accent,#2563eb); }
+
+html[data-ui-mode] body .dc-app-shell > .container { max-width:var(--dcts-width,1560px) !important; width:calc(100% - 32px) !important; }
+
+/* one card shape everywhere */
+html body :is(.panel,.box,.dc-ui-card,.dc-page-hero,.faq-category,.fl-category,.fl-online-users,.rule-card,.rules-index,.browse-filter-panel,.featured-topic-banner) { border-radius:var(--dcts-radius,14px) !important; }
+html body :is(.panel,.faq-category,.fl-category,.fl-online-users,.browse-filter-panel,.dc-page-hero) { border:1px solid var(--deck-line) !important; box-shadow:0 6px 18px rgba(0,0,0,.22) !important; }
+html body :is(.panel,.fl-category) { overflow:hidden; }
+html body :is(.panel,.faq-category,.fl-category,.fl-online-users) { margin-bottom:16px !important; }
+html body :is(.panel-heading,.homepage-row-heading,.collection-head) { box-shadow:inset 3px 0 0 var(--deck-hi) !important; }
+html body .dc-page-hero { border-left:3px solid var(--deck-hi) !important; }
+html body .browse-filter-panel { padding:12px !important; background:var(--deck-panel) !important; margin-bottom:12px !important; }
+html body .start-latest-topic { box-shadow:none !important; margin:0 0 6px !important; border-radius:10px !important; }
+
+/* start page */
+html body .start-alive-grid { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)) !important; gap:10px !important; }
+html body :is(.start-alive-card,.start-news-item,.start-stat-card) { border:1px solid var(--deck-line) !important; border-radius:10px !important; background:var(--deck-inset) !important; }
+html body :is(.start-alive-card,.start-news-item,.start-stat-card):hover { border-color:var(--deck-hi) !important; }
+html body .start-news-item { margin:0 0 10px !important; }
+
+/* torrent tables: separated rows, every page that lists torrents */
+html body table.dc-torrent-table { border-collapse:separate !important; border-spacing:0 4px !important; border:0 !important; background:transparent !important; }
+html body table.dc-torrent-table > tbody > tr > td { border:0 !important; border-top:1px solid var(--deck-line) !important; border-bottom:1px solid var(--deck-line) !important; background-color:var(--deck-panel); vertical-align:middle !important; }
+html body table.dc-torrent-table > tbody > tr > td:first-child { border-left:1px solid var(--deck-line) !important; border-radius:9px 0 0 9px; }
+html body table.dc-torrent-table > tbody > tr > td:last-child { border-right:1px solid var(--deck-line) !important; border-radius:0 9px 9px 0; }
+html body table.dc-torrent-table > tbody > tr:hover > td { background-color:var(--deck-over) !important; }
+
+/* forum rows */
+html body .fl-category :is(.fl-forum,.fl-forum-row):hover { background:var(--deck-hover) !important; }
+
+@media (min-width:1100px) {
+  html body .start-dashboard-grid { display:grid !important; grid-template-columns:minmax(0,1fr) minmax(330px,420px) !important; gap:16px !important; align-items:start !important; }
+  html body .start-dashboard-column { min-width:0 !important; width:auto !important; max-width:none !important; float:none !important; padding:0 !important; }
+}
+
+/* wide screens: the menu becomes a left rail on every page */
+@media (min-width:1280px) {
+  html body { padding-left:212px !important; }
+  html body nav.dc-nav-shell { position:fixed !important; left:0; top:0; bottom:0; width:212px !important; max-width:212px !important; min-height:0 !important; height:auto !important; margin:0 !important; padding:16px 10px 68px !important; overflow-y:auto; z-index:1100 !important; border:0 !important; border-right:1px solid var(--deck-line) !important; border-radius:0 !important; background:var(--deck-rail) !important; box-shadow:none !important; }
+  html body nav.dc-nav-shell .dc-nav-content { display:block !important; height:auto !important; width:100% !important; padding:0 !important; margin:0 !important; }
+  html body nav.dc-nav-shell ul.nav { display:flex !important; flex-direction:column !important; align-items:stretch !important; gap:2px; width:100% !important; margin:0 !important; padding:0 !important; float:none !important; height:auto !important; }
+  html body nav.dc-nav-shell ul.utility-nav { margin-top:10px !important; padding-top:10px !important; border-top:1px solid var(--deck-line) !important; }
+  html body nav.dc-nav-shell ul.nav li { display:block !important; width:100% !important; float:none !important; margin:0 !important; flex:none !important; }
+  html body nav.dc-nav-shell ul.nav li > a { display:flex !important; align-items:center; justify-content:flex-start !important; gap:9px; width:100% !important; height:auto !important; min-height:0 !important; padding:9px 12px !important; border-radius:8px !important; white-space:nowrap; }
+  html body nav.dc-nav-shell ul.nav li > a:hover { background:var(--deck-hover) !important; }
+  html body nav.dc-nav-shell ul.nav li > a.router-link-exact-active { background:var(--deck-hover) !important; box-shadow:inset 3px 0 0 var(--deck-hi) !important; color:var(--deck-text) !important; }
+}
+/* readability: the site draws some headings and numbers very faint in Dark lite */
+html:not(#deck) body :is(.panel-heading,.homepage-row-heading,.collection-head) { background:var(--deck-head) !important; color:var(--deck-text) !important; border-color:var(--deck-line) !important; }
+html:not(#deck) body :is(.panel-heading,.homepage-row-heading) :is(h1,h2,h3,h4,strong,b,span) { color:var(--deck-text) !important; }
+html:not(#deck) body :is(.start-stats-hero, .start-stat-grid) > *, html:not(#deck) body :is(.start-stats-hero, .start-stat-grid) * { color:var(--deck-text) !important; }
+html body .start-stat-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:8px !important; }
+html body .start-stats-hero { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:8px !important; }
+html body .status-box :is(.hello-label,.stat-label,.stat-item > span:not([class])) { color:var(--deck-soft) !important; }
+html:not(#deck) body table.dc-torrent-table > thead :is(tr,th), html:not(#deck) body table.dc-torrent-table > thead th * { background:var(--deck-head) !important; color:var(--deck-text) !important; border-color:var(--deck-line) !important; }
+html:not(#deck) body .dc-page-hero :is(h1,h2,p,div.forum-hero-stack), html:not(#deck) body .forum-hero-stack * { color:var(--deck-text) !important; }
+html:not(#deck) body .fl-category > :first-child, html:not(#deck) body .fl-category > :first-child * { background-color:var(--deck-head) !important; background-image:none !important; color:var(--deck-text) !important; }
+html:not(#deck) body .fl-category > :not(:first-child) :not(a):not(a *):not(.dc-username-wrap):not(.dc-username-wrap *) { color:var(--deck-soft) !important; }
+html:not(#deck) body .faq-page :is(h1,h2,h3,p,li,summary) { color:var(--deck-text) !important; }
+`;
   const BUILTIN_PREFIX = '@dcts-builtin:';
   const builtinKey = (name) => BUILTIN_PREFIX + name;
   const builtinTemplate = (key) => TEMPLATES.find((t) => builtinKey(t.name) === key);
@@ -128,6 +192,7 @@
   function cleanBackground(v) {
     v = String(v == null ? '' : v).trim();
     if (!v || v.length > 2000) return '';
+    if (/^(?:repeating-)?(?:linear|radial|conic)-gradient/i.test(v) && /url\s*\(|image|\/\//i.test(v)) return '';
     if (/^https:\/\/[^\s"'()<>\\;{}]+$/i.test(v)) return `url("${v}")`;
     if (/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/=]+$/i.test(v)) return `url("${v}")`;
     if (/^(?:repeating-)?(?:linear|radial|conic)-gradient\([\w\s#%.,()/+-]+\)(?:\s*,\s*(?:repeating-)?(?:linear|radial|conic)-gradient\([\w\s#%.,()/+-]+\))*$/i.test(v)) return v;
@@ -315,6 +380,7 @@
     p.compactMode = r.compactMode === true;
     p.themedScrollbars = r.themedScrollbars !== false;
     p.deepTheme = r.deepTheme !== false;
+    p.siteColors = r.siteColors === true;
     p.sections = cleanSections(r.sections);
     p.customCSS = typeof r.customCSS === 'string' ? r.customCSS.slice(0, 100000) : '';
     if (migratedCSS) p.customCSS = (p.customCSS ? p.customCSS + '\n' : '') + '/* migrated from the old element picker */\n' + migratedCSS;
@@ -330,15 +396,23 @@
     return out;
   }
 
+  // Resolve CSS escapes and comments first, so disguised links are seen for what they are.
+  function decodeCSS(s) {
+    return s.replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|(\r\n|[\n\r\f])|([\s\S]))/gi, (m, hex, newline, ch) => {
+        if (newline) return '';
+        if (!hex) return ch;
+        const n = parseInt(hex, 16);
+        return n && n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd';
+      }).replace(/\\/g, '/');
+  }
+
   function containsOutsiderLinks(value) {
     if (typeof value === 'string') {
-      if (/@import\b/i.test(value)) return true;
-      if (/(?:https?:)?\/\/|(?:ftp|blob|file):/i.test(value)) return true;
-      const urls = value.matchAll(/url\s*\(\s*(['"]?)(.*?)\1\s*\)/gi);
-      for (const match of urls) {
-        if (!/^data:/i.test(String(match[2]).trim())) return true;
-      }
-      return false;
+      const text = decodeCSS(value);
+      // also look at the text before comment removal, in case "/*" sat inside a quoted string
+      return [text, value].some((t) => /@import\b|image-set\s*\(|\bsrc\s*\(|https?:|(?:ftp|blob|file):|\/\//i.test(t)
+        || [...t.matchAll(/url\s*\(\s*(['"]?)([\s\S]*?)\1\s*(?:\)|$)/gi)].some((m) => !/^data:/i.test(m[2].trim())));
     }
     if (Array.isArray(value)) return value.some(containsOutsiderLinks);
     if (value && typeof value === 'object') return Object.values(value).some(containsOutsiderLinks);
@@ -392,6 +466,7 @@
   if (migratedDracula && activeName === 'Dracula') activeName = builtinKey('Nord');
   if (!presets[activeName]) activeName = LOCKED;
   const storedChristmasVisible = GM_getValue(KEY_CHRISTMAS, null);
+  let layoutOn = GM_getValue(KEY_LAYOUT, false) === true;
   let christmasVisible = storedChristmasVisible == null
     ? !((presets[activeName].sections || {}).decor || {}).hide
     : storedChristmasVisible !== false;
@@ -478,6 +553,8 @@ ${w} .torrent-meta-badge.snatched-badge { background-color: ${hl} !important; bo
   }
 
   function buildCSS(p) {
+    // Layout-only theme: none of our colours, just the area settings and custom CSS.
+    if (p.siteColors) return SECTIONS.map((def) => sectionCSS(def, (p.sections || {})[def.id])).concat(p.customCSS || '').join('\n');
     const c = palette(p);
     const dark = isDark(p);
     const buttonAccent = mix(p.accent, p.bg, dark ? 0.25 : 0.1);
@@ -499,6 +576,8 @@ ${ROOT_SEL} {
   --dcts-info-surface: ${infoSurface};
   --dcts-info-border: ${mix(c.border, infoColor, 0.45)};
   --dcts-info-text: ${infoText};
+${p.radius >= 0 ? `  --dcts-radius: ${Number(p.radius)}px;` : ''}
+${p.pageWidth > 0 ? `  --dcts-width: ${Number(p.pageWidth)}px;` : ''}
   --dcts-surface3: ${mix(c.surface2, p.text, 0.1)}; --dcts-sunk: ${mix(p.bg, '#000000', dark ? 0.4 : 0.05)}; --dcts-page-fill: ${bgImage ? 'transparent' : p.bg};
   --dc-bg: ${p.bg} !important; --dc-bg-outer: ${c.surface} !important;
   --dc-surface-0: ${c.surface} !important; --dc-surface-1: ${surfaceBlend} !important;
@@ -739,7 +818,8 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     lastActive = nowActive;
     if (!useDeep) deep.scanned = false;
     const globalCSS = christmasVisible ? '' : `html body ${CHRISTMAS_SELECTORS.join(', html body ')} { display: none !important; }`;
-    const css = [nowActive ? buildCSS(draft) : '', globalCSS].filter(Boolean).join('\n');
+    // layout goes first so a theme's area settings and custom CSS can override it
+    const css = [layoutOn && !comparing ? LAYOUT_CSS : '', nowActive ? buildCSS(draft) : '', globalCSS].filter(Boolean).join('\n');
     const tag = ensureStyleTag();
     if (css !== lastCSS || tag.textContent !== css) { tag.textContent = css; lastCSS = css; }
     if (!dragging) { syncEditorFrames(); syncIRCFrames(); }
@@ -801,7 +881,7 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     ['fontStyle', '--dcts-site-user-font-style'], ['lineHeight', '--dcts-site-user-line-height']
   ];
   const deep = { L0: 0.15, scanned: false, userStylesScanned: false, timer: 0, lastRun: 0, full: false, pending: new Set(), stats: { elements: 0, bg: 0, fg: 0, bd: 0 } };
-  const deepWanted = () => enabled && !isDefault() && !untouched() && !!draft.deepTheme;
+  const deepWanted = () => enabled && !isDefault() && !untouched() && !draft.siteColors && !!draft.deepTheme;
 
   function parseCSSColor(str) {
     const s = String(str || '').trim().toLowerCase();
@@ -1048,7 +1128,7 @@ a { color: ${draft.link} !important; }`;
         if (source && source.value) return;
         const srcdoc = current.getAttribute('srcdoc');
         if (srcdoc == null) return;
-        const next = replaceSandboxedEditorStyle(srcdoc, active() ? editorFrameCSS() : '');
+        const next = replaceSandboxedEditorStyle(srcdoc, active() && !draft.siteColors ? editorFrameCSS() : '');
         if (next !== srcdoc) current.setAttribute('srcdoc', next);
       });
     }, 250);
@@ -1097,7 +1177,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       }
       const srcdoc = frame.getAttribute('srcdoc');
       if (srcdoc == null) continue;
-      const next = replaceSandboxedIRCStyle(srcdoc, active() ? ircFrameCSS() : '');
+      const next = replaceSandboxedIRCStyle(srcdoc, active() && !draft.siteColors ? ircFrameCSS() : '');
       if (next !== srcdoc) frame.setAttribute('srcdoc', next); // only when it changes: this reloads the chat
     }
   }
@@ -1144,7 +1224,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       }
       if (!doc) continue;
       const style = doc.getElementById(EDITOR_FRAME_STYLE_ID);
-      if (!active()) {
+      if (!active() || draft.siteColors) {
         if (style) style.remove();
         continue;
       }
@@ -1195,26 +1275,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     closeProfileAudioContext(ctx);
     if (updateUI) setProfileMusicUI(false);
   }
-  function disarmProfileMusicGesture() {
-    if (!profileMusicGestureHandler) return;
-    document.removeEventListener('pointerdown', profileMusicGestureHandler, true);
-    document.removeEventListener('keydown', profileMusicGestureHandler, true);
-    document.removeEventListener('touchstart', profileMusicGestureHandler, true);
-    document.removeEventListener('click', profileMusicGestureHandler, true);
-    profileMusicGestureHandler = null;
-  }
-  function armProfileMusicGesture() {
-    if (profileMusicGestureHandler || profileMusicContext || profileMusicHost) return;
-    profileMusicGestureHandler = () => {
-      if (isOwnerProfile()) startProfileMusic();
-    };
-    document.addEventListener('pointerdown', profileMusicGestureHandler, true);
-    document.addEventListener('keydown', profileMusicGestureHandler, true);
-    document.addEventListener('touchstart', profileMusicGestureHandler, true);
-    document.addEventListener('click', profileMusicGestureHandler, true);
-  }
   function removeProfileMusicWidget() {
-    disarmProfileMusicGesture();
     stopProfileMusic(false);
     if (profileMusicHost) {
       profileMusicHost.remove();
@@ -1312,15 +1373,15 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
         });
         return Math.max(melodyTime, bassTime) - start;
       };
-      const runLoop = (cycleStart) => {
-        if (run !== profileMusicRun || ctx !== profileMusicContext) return;
-        const duration = scheduleSection(loopMelody, loopBass, cycleStart);
-        profileMusicTimer = setTimeout(() => runLoop(cycleStart + duration), (duration - 0.04) * 1000);
-      };
       const start = ctx.currentTime + 0.05;
-      const introDuration = scheduleSection(introPickup, introBass, start);
-      runLoop(start + introDuration);
-      disarmProfileMusicGesture();
+      let next = start + scheduleSection(introPickup, introBass, start);
+      const schedule = () => {
+        if (run !== profileMusicRun || ctx !== profileMusicContext) return;
+        if (next < ctx.currentTime) next = ctx.currentTime + 0.05;
+        while (next < ctx.currentTime + 3) next += scheduleSection(loopMelody, loopBass, next);
+      };
+      schedule();
+      profileMusicTimer = setInterval(schedule, 500);
       showProfileMusicControls();
       setProfileMusicUI(true);
     } catch (error) {
@@ -1346,7 +1407,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       stopProfileMusic(false);
       profileMusicHost = null;
     }
-    armProfileMusicGesture();
+    showProfileMusicControls();
   }
 
   function showProfileMusicControls() {
@@ -1728,7 +1789,6 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     watchHead(); keepLast(); ensureNavButton(); syncEditorFrames(); syncIRCFrames(); startIRCObserver(); startDeepObservers();
     document.querySelectorAll('[data-dcts-owner-rainbow]').forEach((el) => el.removeAttribute('data-dcts-owner-rainbow'));
     syncProfileMusicWidget(); syncDoomEasterEgg(); scheduleScan(true);
-    setInterval(syncDoomEasterEgg, 500);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
   window.addEventListener('load', () => { keepLast(); setTimeout(() => scheduleScan(true), 400); }); // again after the app has hydrated
@@ -2028,7 +2088,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       GM_setValue(KEY_ACTIVE, activeName);
     }
     staleRemote = false;
-    loadDraft(); applyTheme(); renderAll(); updateChrome();
+    loadDraft(); applyTheme(); applyEdits(); renderAll(); updateChrome();
   }
   async function confirmDiscard() {
     return !dirty || askConfirm('Discard unsaved changes?', 'You have changes to “' + activeName + '” that are not saved.', 'Discard', true);
@@ -2159,13 +2219,20 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     const xmas = h('input', { type: 'checkbox', checked: christmasVisible });
     xmas.addEventListener('change', () => { christmasVisible = xmas.checked; GM_setValue(KEY_CHRISTMAS, christmasVisible); applyTheme(); });
     root.append(h('label', { class: 'check', style: 'margin-top:12px' }, xmas, 'Show Christmas decorations'));
+    const deck = h('input', { type: 'checkbox', checked: layoutOn });
+    deck.addEventListener('change', () => { layoutOn = deck.checked; GM_setValue(KEY_LAYOUT, layoutOn); applyTheme(); });
+    root.append(h('label', { class: 'check' }, deck, 'Experimental layout'),
+      h('div', { class: 'hint' }, 'Sidebar menu and card layout. Works with any theme and uses its colours.'));
     root.append(h('button', { type: 'button', style: 'margin-top:12px; width:100%', onclick: resetBuiltins }, '⟳ Reset built-in themes'));
     return root;
   }
 
   function lockNote() {
-    return isLocked() ? h('div', { class: 'lock' }, h('div', { style: 'margin-bottom:8px' }, 'This theme is ready-made, so it can’t be changed directly.'),
-      h('button', { type: 'button', class: 'primary', onclick: makeCopy }, 'Make an editable copy')) : null;
+    if (!isLocked()) return '';
+    const note = h('div', { class: 'lock' }, h('div', { style: 'margin-bottom:8px' }, 'This theme is ready-made. Change anything and it is saved as your own copy.'),
+      h('button', { type: 'button', class: 'primary', onclick: makeCopy }, 'Make an editable copy'));
+    refreshers.push(() => { note.hidden = !isLocked(); });
+    return note;
   }
 
   async function createNew() {
@@ -2179,7 +2246,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     const root = h('div');
     root.append(h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', onclick: createNew }, '+ Create new')),
       h('div', { class: 'hint', style: 'margin-bottom:10px' }, isLocked() ? 'Create a new theme, or change anything below to get your own copy of this one.' : 'Editing: ' + themeName(activeName)));
-    root.append(h('h4', {}, 'Colours'));
+    root.append(h('h4', {}, 'Colours'), checkField('Keep the site’s own colours (layout only; colour settings below are ignored)', 'siteColors'));
     root.append(h('div', { class: 'grid' },
       colorField('Background', 'bg'), colorField('Text', 'text'),
       colorField('Panels', 'surface', { auto: (q) => palette(q).surface }),
@@ -2243,14 +2310,14 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     const spec = PROPS[key];
     const vals = () => (cur().sections[def.id] || {});
     const on = key in vals();
-    const enable = h('input', { type: 'checkbox', disabled: isLocked(), checked: on, 'aria-label': 'Override ' + spec.label });
+    const enable = h('input', { type: 'checkbox', checked: on, 'aria-label': 'Override ' + spec.label });
     const start = on ? vals()[key] : seedValue(key);
     let control, read;
     if (spec.type === 'color') { control = h('input', { type: 'color', value: hexOf(start, '#000000') }); read = () => control.value; }
     else if (spec.type === 'text') { control = h('input', { type: 'text', class: 'mono', value: start || '' }); read = () => cleanFont(control.value); }
     else if (spec.type === 'number') { control = h('input', { type: 'number', min: spec.min, max: spec.max, value: start }); read = () => cssNum(control.value, spec.min, spec.max, spec.min); }
     else { control = h('select', {}, spec.options.map((o) => h('option', { value: o }, o))); control.value = String(start); read = () => control.value; }
-    control.disabled = isLocked() || !on;
+    control.disabled = !on;
     const push = () => { const v = read(); if (v === '' || v == null) return; edit((d) => { d.sections[def.id] = Object.assign({}, d.sections[def.id], { [key]: v }); }, 's:' + def.id + key); };
     control.addEventListener('input', push);
     control.addEventListener('change', () => { push(); applyThemeSoon(true); });
@@ -2302,7 +2369,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
               here ? null : h('span', { class: 'off', title: 'Nothing matching this area is on the current page. It may appear on other pages.' }, 'not on this page')),
             h('div', { class: 'inner' }, ...def.allow.map((k) => sectionProp(def, k)),
               h('div', { class: 'row', style: 'margin-top:8px' },
-                h('button', { type: 'button', class: 'mini', disabled: isLocked() || !used, onclick: () => {
+                h('button', { type: 'button', class: 'mini', disabled: !used, onclick: () => {
                   edit((d) => { const hide = (d.sections[def.id] || {}).hide; delete d.sections[def.id]; if (hide) d.sections[def.id] = { hide }; });
                   renderTab(true);
                 } }, 'Reset this area'))));
@@ -2328,7 +2395,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     root.append(h('div', { class: 'hint' }, 'Blur is only visible when panel opacity is below 100% and there is something behind the panels.'));
 
     root.append(h('h4', {}, 'Page background'));
-    const bgInput = h('input', { type: 'text', disabled: isLocked(), value: cur().bgImage, placeholder: 'https://… image, or linear-gradient(…)', class: 'mono', 'aria-label': 'Background image or gradient' });
+    const bgInput = h('input', { type: 'text', value: cur().bgImage, placeholder: 'https://… image, or linear-gradient(…)', class: 'mono', 'aria-label': 'Background image or gradient' });
     const bgWarn = h('div', { class: 'warn-note' });
     bgInput.addEventListener('input', () => {
       const v = bgInput.value.trim();
@@ -2348,7 +2415,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
 
     root.append(h('h4', {}, 'Hide parts of the page'));
     SECTIONS.filter((d) => d.hideLabel).forEach((def) => {
-      const input = h('input', { type: 'checkbox', disabled: isLocked(), checked: !!(cur().sections[def.id] || {}).hide });
+      const input = h('input', { type: 'checkbox', checked: !!(cur().sections[def.id] || {}).hide });
       input.addEventListener('change', () => edit((d) => {
         const s = Object.assign({}, d.sections[def.id]);
         if (input.checked) s.hide = true; else delete s.hide;
@@ -2366,7 +2433,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     root.append(lockNote());
 
     root.append(h('h4', {}, 'Custom CSS (applied last)'));
-    const ta = h('textarea', { rows: '9', spellcheck: 'false', disabled: isLocked(), 'aria-label': 'Custom CSS' });
+    const ta = h('textarea', { rows: '9', spellcheck: 'false', 'aria-label': 'Custom CSS' });
     ta.value = cur().customCSS || '';
     ta.addEventListener('input', () => edit((d) => { d.customCSS = ta.value; }, 'css'));
     refreshers.push(() => { if (document.activeElement !== ta && ui.root.activeElement !== ta && ta.value !== cur().customCSS) ta.value = cur().customCSS || ''; });
@@ -2377,7 +2444,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       h('button', { type: 'button', onclick: () => copyText(buildCSS(cur()), 'Generated CSS copied.', 'Generated CSS') }, 'Copy generated CSS'),
       h('button', { type: 'button', onclick: auditAreas }, 'Check areas on this page'),
       h('button', { type: 'button', onclick: () => { scheduleScan(true); setTimeout(() => toast(deepSummary()), 700); } }, 'Re-scan page'),
-      h('button', { type: 'button', disabled: isLocked(), onclick: async () => {
+      h('button', { type: 'button', onclick: async () => {
         if (!(await askConfirm('Reset to starter?', 'This only changes the preview. Press Save to keep it, or Revert / Undo to go back.', 'Reset', true))) return;
         edit((d) => Object.assign(d, clone(DEFAULTS)));
         renderTab(true);
@@ -2395,11 +2462,36 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
   }
 
   // Export and import
+  function cleanEdits(raw) {
+    const out = {}, entries = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.entries(o) : []);
+    for (const [scope, rules] of entries(raw)) {
+      if (scope !== '*' && !/^\/[^\s{}<>;]{0,300}$/.test(scope)) continue;
+      for (const [sel, p] of entries(rules)) {
+        if (!p || typeof p !== 'object' || !/^[a-z0-9_#.\-():> ]{1,600}$/i.test(sel)) continue;
+        const c = {};
+        const color = (to, key, from) => { const v = cleanColor(from[key]); if (v) to[key] = v; };
+        for (const [name, , type, max] of EDIT_PROPS) {
+          if (type === 'color') color(c, name, p);
+          else if (Number.isFinite(p[name])) c[name] = cssNum(p[name], type, max, type);
+        }
+        ['x', 'y', 'scaleX', 'scaleY', 'z', 'layerLeft', 'layerTop', 'opacity', 'mt', 'mr', 'mb', 'ml'].forEach((k) => { if (Number.isFinite(p[k])) c[k] = p[k]; });
+        ['hide', 'fill', 'block'].forEach((k) => { if (p[k] === true) c[k] = true; });
+        if (p.layerMode === 'page' || p.layerMode === 'scroll') c.layerMode = p.layerMode;
+        if (['relative', 'absolute', 'fixed', 'sticky'].includes(p.layerPosition)) c.layerPosition = p.layerPosition;
+        color(c, 'hoverBg', p); color(c, 'hoverText', p);
+        if (p.still && typeof p.still === 'object') { c.still = {}; ['bg', 'fg', 'bd'].forEach((k) => color(c.still, k, p.still)); }
+        if (Object.keys(c).length) (out[scope] || (out[scope] = {}))[sel] = c;
+      }
+    }
+    return out;
+  }
   async function exportThemes(names) {
     const out = {};
     names.forEach((n) => { if (n !== LOCKED && !isBuiltinName(n) && presets[n]) out[n] = n === activeName && dirty ? draft : presets[n]; });
     if (!Object.keys(out).length) { toast('Nothing to export yet.'); return; }
-    const json = JSON.stringify({ app: 'dc.theme', schema: SCHEMA, presets: out }, null, 2);
+    const stored = readEdits().themes, pageEdits = {};
+    Object.keys(out).forEach((n) => { if (stored[n]) pageEdits[n] = stored[n]; });
+    const json = JSON.stringify({ app: 'dc.theme', schema: SCHEMA, presets: out, pageEdits }, null, 2);
     const choice = await dialog({ title: 'Export', body: h('p', {}, Object.keys(out).length + ' theme(s) ready. Copy them, or save a .json file.'),
       actions: [{ label: 'Cancel', value: null }, { label: 'Copy', value: 'copy' }, { label: 'Save file', kind: 'primary', value: 'file' }] });
     if (choice === 'copy') copyText(json, 'Copied to the clipboard.', 'Exported themes');
@@ -2412,27 +2504,38 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     let incoming = data && typeof data === 'object' ? (data.presets && typeof data.presets === 'object' ? data.presets : data) : null;
     if (incoming && !Array.isArray(incoming) && 'bg' in incoming && typeof incoming.bg === 'string') incoming = { 'Imported theme': incoming }; // a single bare preset
     if (!incoming || Array.isArray(incoming)) { toast('That does not look like exported themes.'); return; }
-    const items = Object.entries(incoming).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v)).slice(0, 50)
-      .map(([name, v]) => ({ name: String(name).slice(0, 40) || 'Imported theme', p: normalize(v), raw: v }));
-    if (!items.length) { toast('No themes found in that text.'); return; }
-    const blocked = items.filter((i) => containsOutsiderLinks(i.raw));
-    if (blocked.length) {
-      await dialog({
-        title: 'Import blocked',
-        body: h('div', {},
-          h('p', {}, 'The following theme(s) contain outsider links or import code and were not imported: ' +
-            blocked.map((i) => '“' + i.name + '”').join(', ') + '.'),
-          h('p', {}, 'Presets from other people can contain malicious code or links. Only import presets you trust and that contain no outsider links.')),
-        actions: [{ label: 'Close', kind: 'primary', value: true }]
-      });
+    const importedEdits = (data.presets && data.pageEdits) || {};
+    const found = Object.entries(incoming).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v)).slice(0, 50);
+    if (!found.length) { toast('No themes found in that text.'); return; }
+    const items = [], blocked = [], stripped = [];
+    found.forEach(([key, v]) => {
+      const name = String(key).slice(0, 40) || 'Imported theme';
+      const raw = Object.assign({}, v);
+      if (raw.bgImage && containsOutsiderLinks(raw.bgImage)) { delete raw.bgImage; stripped.push(name); }
+      if (containsOutsiderLinks(raw)) blocked.push(name);
+      else items.push({ name, p: normalize(raw), edits: cleanEdits(Object.prototype.hasOwnProperty.call(importedEdits, key) ? importedEdits[key] : null) });
+    });
+    const quoted = (names) => names.map((n) => '“' + n + '”').join(', ');
+    if (!items.length) {
+      await dialog({ title: 'Import blocked', body: h('p', {}, quoted(blocked) + ' contain links or import code and were not imported.'),
+        actions: [{ label: 'Close', kind: 'primary', value: true }] });
       return;
     }
-    const warn = [...new Set(items.flatMap((i) => risks(i.p).map((r) => `“${i.name}”: ${r}`)))];
+    const warn = [...new Set(items.flatMap((i) => risks(i.p).concat(Object.keys(i.edits).length ? ['it includes page edits that can hide, move or cover parts of the site'] : []).map((r) => `“${i.name}”: ${r}`)))];
+    if (blocked.length) warn.push('Skipped because of links or import code: ' + quoted(blocked));
+    if (stripped.filter((n) => !blocked.includes(n)).length) warn.push('Linked background image removed from: ' + quoted(stripped.filter((n) => !blocked.includes(n))));
     const body = h('div', {}, h('p', {}, 'Import ' + items.length + ' theme(s): ' + items.map((i) => '“' + i.name + '”').join(', ') + '?'),
       warn.length ? h('div', {}, h('p', {}, 'Heads up:'), h('ul', {}, warn.map((w) => h('li', {}, w)))) : null);
     if (!(await dialog({ title: 'Import themes', body, actions: [{ label: 'Cancel', value: false }, { label: 'Import', kind: 'primary', value: true }] }))) return;
     let first = null;
-    commit((all) => items.forEach((i) => { const n = uniqueIn(all, i.name === LOCKED ? 'Imported theme' : i.name); all[n] = i.p; first = first || n; }));
+    const added = [];
+    commit((all) => items.forEach((i) => {
+      const n = uniqueIn(all, i.name === LOCKED || isBuiltinName(i.name) ? 'Imported theme' : i.name);
+      all[n] = i.p; added.push([n, i.edits]); first = first || n;
+    }));
+    edits = readEdits();
+    added.forEach(([n, e]) => { if (Object.keys(e).length) edits.themes[n] = e; else delete edits.themes[n]; });
+    GM_setValue(KEY_EDITS, JSON.stringify(edits));
     switchTo(first);
     toast('Imported.');
   }
@@ -2532,7 +2635,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     }
     let closeDlg = null;
     const chips = (defs) => h('div', { class: 'chips' }, defs.map((d) => h('button', { type: 'button', class: 'mini primary', onclick: () => closeDlg && closeDlg('area:' + d.id) }, d.label)));
-    const fixes = painter && !isLocked() ? h('div', {}, h('p', {}, 'Background comes from ', h('span', { class: 'mono' }, describe(painter)),
+    const fixes = painter ? h('div', {}, h('p', {}, 'Background comes from ', h('span', { class: 'mono' }, describe(painter)),
       ' (' + getComputedStyle(painter).backgroundColor + '). Recolour everything matching it:'),
       h('div', { class: 'chips' }, [['Page', 'bg'], ['Panel', 'surface'], ['Raised', 'surface2'], ['Accent', 'accent']].map(([label, v]) =>
         h('button', { type: 'button', class: 'mini', onclick: () => closeDlg && closeDlg('fix:' + v) }, label)))) : null;
@@ -2548,7 +2651,6 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       edit((d) => { d.customCSS = (d.customCSS ? d.customCSS.replace(/\s*$/, '\n\n') : '') + `${sel} {\n  background-color: var(--dcts-${v}) !important;\n  background-image: none !important;\n}\n`; });
       ui.tab = 'advanced'; renderTab(); toast('Rule added to Custom CSS.');
     } else if (act === 'css') {
-      if (isLocked()) { toast('Create or pick your own theme first.'); return; }
       const sel = describe(el);
       edit((d) => { d.customCSS = (d.customCSS ? d.customCSS.replace(/\s*$/, '\n\n') : '') + sel + ' {\n  \n}\n'; });
       ui.tab = 'advanced'; renderTab();
@@ -2581,7 +2683,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     ui.head.textContent = '';
     ui.pal = null;
     const onCb = h('input', { type: 'checkbox', checked: enabled });
-    onCb.addEventListener('change', () => { enabled = onCb.checked; GM_setValue(KEY_ENABLED, enabled); applyTheme(); });
+    onCb.addEventListener('change', () => { enabled = onCb.checked; GM_setValue(KEY_ENABLED, enabled); applyTheme(); applyEdits(); });
     ui.undoBtn = h('button', { type: 'button', class: 'mini', title: 'Undo (Ctrl+Z)', onclick: undo }, '↶ Undo');
     ui.redoBtn = h('button', { type: 'button', class: 'mini', title: 'Redo (Ctrl+Y)', onclick: redo }, '↷ Redo');
     ui.head.append(h('div', { class: 'bar2' }, h('label', { class: 'onoff' }, onCb, 'Enable theme'), h('span', { class: 'sp' }), ui.undoBtn, ui.redoBtn));
@@ -2679,7 +2781,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     ui.saveBtn = h('button', { type: 'button', class: 'ok', title: 'Keep these changes', onclick: save }, '✔ Save changes');
     ui.revertBtn = h('button', { type: 'button', class: 'no', title: 'Throw away unsaved changes', onclick: revert }, '✖ Discard');
     ui.cmpBtn = h('button', { type: 'button', class: 'cmp', title: 'Show the site without your theme (click again to switch back)', 'aria-pressed': 'false',
-      onclick: () => { comparing = !comparing; applyTheme(); updateChrome(); } }, '👁 Preview original');
+      onclick: () => { comparing = !comparing; applyTheme(); applyEdits(); updateChrome(); } }, '👁 Preview original');
     ui.foot = h('div', { class: 'ft' }, ui.status, ui.cmpBtn, ui.revertBtn, ui.saveBtn);
     ui.fileInput = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
     ui.fileInput.addEventListener('change', async () => {
@@ -2725,7 +2827,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       else if (e.key === 'Escape' && !dialogs && !pickerActive && ui.win.classList.contains('open')) setOpen(false);
     });
     window.addEventListener('resize', () => { if (ui.win) applyPos(); });
-    window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', (e) => { if (dirty || (ed && ed.dirty)) { e.preventDefault(); e.returnValue = ''; } });
     if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('Open dc.theme', toggleWindow);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
@@ -2752,11 +2854,13 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     GM_setValue(KEY_EDITS, JSON.stringify(edits));
   }
   let ed = null; // open editor state
-  const pageKey = () => '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
+  const pageKey = () => location.pathname.replace(/\/+$/, '') || '/';
+  const sectionKey = () => '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
+  const scopesNow = () => [...new Set(['*', sectionKey(), pageKey()])];
   function editCSS(all) {
     const out = [];
     const POSITIONS = ['relative', 'absolute', 'fixed', 'sticky'];
-    for (const scope of ['*', pageKey()]) {
+    for (const scope of scopesNow()) {
       for (const [sel, props] of Object.entries(all[scope] || {})) {
         if (/[{}<;]/.test(sel)) continue;
         const d = [], hov = [], inner = [];
@@ -2780,13 +2884,24 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
         }
         if (sized) d.push('box-sizing: border-box'); // matches the drag preview
         if (props.x != null || props.y != null) d.push(`translate: ${cssNum(props.x, -4000, 4000, 0)}px ${cssNum(props.y, -20000, 20000, 0)}px`);
+        // Visual resize is deliberately separate from width/height: CSS scale does not
+        // change the element's layout footprint, so neighbouring page content won't reflow.
+        if (props.scaleX != null || props.scaleY != null) {
+          const sx = cssNum(props.scaleX, 0.05, 20, 1);
+          const sy = cssNum(props.scaleY, 0.05, 20, 1);
+          d.push(`scale: ${sx} ${sy}`, 'transform-origin: 0 0');
+        }
+        for (const [key, name] of [['mt', 'margin-top'], ['mr', 'margin-right'], ['mb', 'margin-bottom'], ['ml', 'margin-left']]) {
+          if (props[key] != null) d.push(`${name}: ${cssNum(props[key], -20000, 20000, 0)}px`);
+        }
+        if (props.mb != null) d.push('flex: 0 0 auto');
         const pos = POSITIONS.includes(props.layerPosition) ? props.layerPosition : 'relative';
         if (props.z != null) {
           const z = cssNum(props.z, -2147483648, 2147483647, 0);
-          if (props.layerMode === 'page') {
-            d.push('position: fixed', `left: ${cssNum(props.layerLeft, -10000, 10000, 0)}px`, `top: ${cssNum(props.layerTop, -10000, 10000, 0)}px`, `z-index: ${z}`);
+          if (props.layerMode === 'page' || props.layerMode === 'scroll') { // fixed stays on screen, absolute moves with the page
+            d.push(`position: ${props.layerMode === 'page' ? 'fixed' : 'absolute'}`, `left: ${cssNum(props.layerLeft, -10000, 10000, 0)}px`, `top: ${cssNum(props.layerTop, -10000, 10000, 0)}px`, `z-index: ${z}`);
           } else d.push(`position: ${pos}`, `z-index: ${z}`);
-        } else if (props.x != null || props.y != null) d.push(`position: ${pos}`, 'z-index: 1000');
+        } else if (props.x != null || props.y != null || props.mb != null) d.push(`position: ${pos}`, 'z-index: 1000');
         if (props.block) d.push('display: inline-block'); // plain text and links can't be resized or moved otherwise
         if (props.hide) d.push('display: none'); // last, so it always wins
         if (props.still) { // no highlight on hover: hold the colours it had
@@ -2828,9 +2943,10 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     return ['body', ...parts].join(' > ');
   }
   const likeSel = (el) => (goodClasses(el).length ? el.tagName.toLowerCase() + goodClasses(el).map((c) => '.' + c).join('') : null);
+  const scopeKey = () => (ed.scope === 'all' ? '*' : ed.scope === 'section' ? sectionKey() : pageKey());
   const target = () => {
     const like = ed.all && likeSel(ed.el);
-    return like ? ['*', like] : [ed.everywhere ? '*' : pageKey(), onePath(ed.el)];
+    return like ? ['*', like] : [scopeKey(), onePath(ed.el)];
   };
   const TAG_NAMES = { a: 'Link', button: 'Button', img: 'Image', table: 'Table', tr: 'Row', td: 'Cell', th: 'Column title', thead: 'Table header', tbody: 'Table rows', ul: 'List', ol: 'List', li: 'List item', nav: 'Menu', header: 'Header', footer: 'Footer', input: 'Text box', p: 'Paragraph', span: 'Text', h1: 'Title', h2: 'Title', h3: 'Title', h4: 'Title' };
   function friendly(el) {
@@ -2844,92 +2960,119 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
   const kidsOf = (el) => [...el.children].filter((k) => !/^(SCRIPT|STYLE|SVG|BR|TEMPLATE|NOSCRIPT)$/i.test(k.tagName) && !k.id.startsWith('dcts-'));
   const unwrap = (el) => { while (!ed.everything && kidsOf(el).length === 1 && el.tagName === 'DIV') el = kidsOf(el)[0]; return el; };
 
-  // Dragging previews with inline styles (smooth), then saves the result as a normal edit.
+  // Dragging uses translate for movement. Corner resizing changes the real width/height (so text
+  // keeps its size and reflows), then negative/positive margins cancel the size change, so the
+  // element takes up the same space as before and nothing around it moves.
+  // Table rows and cells ignore margins, so they still resize with CSS scale.
+  const followerOf = (el) => {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      for (let s = n.nextElementSibling; s; s = s.nextElementSibling) {
+        const c = getComputedStyle(s);
+        if (c.display !== 'none' && !/^(?:absolute|fixed)$/.test(c.position) && !s.id.startsWith('dcts-')) return s;
+      }
+    }
+    return null;
+  };
   function startDrag(e, sx, sy) {
     const el = ed.el;
     if (!el) return;
     e.preventDefault(); e.stopPropagation();
-    const grip = e.currentTarget, now = propsNow(), r = el.getBoundingClientRect();
-    const x0 = now.x || 0, y0 = now.y || 0, px = e.clientX, py = e.clientY;
+    const grip = e.currentTarget, now = propsNow();
+    const x0 = Number(now.x) || 0, y0 = Number(now.y) || 0;
+    const sx0 = cssNum(now.scaleX, 0.05, 20, 1), sy0 = cssNum(now.scaleY, 0.05, 20, 1);
+    const px = e.clientX, py = e.clientY;
     const before = el.getAttribute('style');
     const cs = getComputedStyle(el);
-    const block = cs.display === 'inline';
-    const nativePos = now.layerPosition || (cs.position === 'static' ? 'relative' : cs.position); // read before touching the element
-    const page = now.z != null && now.layerMode === 'page';
     const resizing = !!(sx || sy);
+    const sizing = resizing && !/^table-/.test(cs.display); // real resize
+    if (sizing) el.style.setProperty('scale', 'none', 'important'); // drop an earlier visual scale before measuring
+    const r = el.getBoundingClientRect();
+    const block = cs.display === 'inline';
+    const nativePos = now.layerPosition || (cs.position === 'static' ? 'relative' : cs.position);
+    const page = now.z != null && (now.layerMode === 'page' || now.layerMode === 'scroll');
+    const m0 = { t: parseFloat(cs.marginTop) || 0, r: parseFloat(cs.marginRight) || 0, b: parseFloat(cs.marginBottom) || 0, l: parseFloat(cs.marginLeft) || 0 };
     const set = (k, v) => el.style.setProperty(k, v, 'important');
     let result = null, latest = null, frame = 0;
     const snap = (n) => Math.round(n / ed.grid.size) * ed.grid.size;
     const guides = { v: ed.root.querySelector('.guide-v'), h: ed.root.querySelector('.guide-h') };
     const hideGuides = () => { guides.v.style.display = 'none'; guides.h.style.display = 'none'; };
     editDragging = true;
-    // everything that does not change while dragging is set once, so each frame only touches translate (and size)
     if (block) set('display', 'inline-block');
-    if (resizing) { set('box-sizing', 'border-box'); set('max-width', 'none'); set('min-width', '0'); set('min-height', '0'); }
-    if (page) { set('position', 'fixed'); set('left', (now.layerLeft || 0) + 'px'); set('top', (now.layerTop || 0) + 'px'); }
+    if (page) { set('position', now.layerMode === 'page' ? 'fixed' : 'absolute'); set('left', (now.layerLeft || 0) + 'px'); set('top', (now.layerTop || 0) + 'px'); }
     else set('position', nativePos);
     set('z-index', String(now.z != null ? now.z : 1000));
+    set('translate', `${x0}px ${y0}px`);
+    set('transform-origin', '0 0');
+    set('transition', 'none');
+    if (!sizing) set('scale', `${sx0} ${sy0}`);
+    const follower = sizing && !page ? followerOf(el) : null;
+    const followerTop = () => follower.getBoundingClientRect().top + window.scrollY;
+    const top0 = follower ? followerTop() : 0;
+    if (sizing) { set('box-sizing', 'border-box'); set('max-width', 'none'); set('min-width', '0'); set('max-height', 'none'); set('min-height', '0'); }
     grip.setPointerCapture(e.pointerId);
     const paint = () => {
       frame = 0;
       if (!latest) return;
       hideGuides();
       const dx = latest.x - px, dy = latest.y - py;
-      let w = r.width, ht = r.height;
+      let visualW = r.width, visualH = r.height;
       if (!resizing) result = { x: Math.round(x0 + dx), y: Math.round(y0 + dy) };
-      else {
-        w = Math.round(clamp(r.width + dx * sx, 20, 2000)); ht = Math.round(clamp(r.height + dy * sy, 20, 2000));
-        result = { width: w, height: ht };
+      else if (sizing) {
+        let w = Math.round(clamp(r.width + dx * sx, 20, 2000)), ht = Math.round(clamp(r.height + dy * sy, 20, 2000));
+        if (ed.grid.snap) { w = Math.max(20, snap(w)); ht = Math.max(20, snap(ht)); }
+        result = { width: w, height: ht, mt: m0.t, ml: m0.l, mr: m0.r + r.width - w, mb: m0.b + r.height - ht };
         if (sx < 0) result.x = Math.round(x0 + r.width - w); // keep the opposite edge where it was
         if (sy < 0) result.y = Math.round(y0 + r.height - ht);
-        if (ed.grid.snap) {
-          w = Math.max(20, snap(w)); ht = Math.max(20, snap(ht));
-          result.width = w; result.height = ht;
-          if (sx < 0) result.x = Math.round(x0 + r.width - w);
-          if (sy < 0) result.y = Math.round(y0 + r.height - ht);
+        set('width', w + 'px'); set('height', ht + 'px'); set('flex', '0 0 auto');
+        set('margin-top', result.mt + 'px'); set('margin-left', result.ml + 'px');
+        set('margin-right', result.mr + 'px'); set('margin-bottom', result.mb + 'px');
+        // collapsing margins can leave a few px over: measure what follows and correct it
+        for (let i = 0; follower && i < 3; i++) {
+          const off = followerTop() - top0;
+          if (Math.abs(off) < 0.5) break;
+          result.mb -= off;
+          set('margin-bottom', result.mb + 'px');
         }
-        set('width', w + 'px'); set('height', ht + 'px');
+        visualW = w; visualH = ht;
+      } else {
+        const factorX = Math.max(0.05, (r.width + dx * sx) / Math.max(1, r.width));
+        const factorY = Math.max(0.05, (r.height + dy * sy) / Math.max(1, r.height));
+        const snapScale = (v) => cssNum(Number((ed.grid.snap ? Math.round(v * 100 / ed.grid.size) * ed.grid.size / 100 : v).toFixed(3)), 0.05, 20, 1);
+        result = { scaleX: snapScale(sx0 * factorX), scaleY: snapScale(sy0 * factorY) };
+        const fx = result.scaleX / sx0, fy = result.scaleY / sy0;
+        if (sx < 0) result.x = Math.round(x0 + r.width * (1 - fx));
+        if (sy < 0) result.y = Math.round(y0 + r.height * (1 - fy));
+        set('scale', `${result.scaleX} ${result.scaleY}`);
+        visualW = r.width * fx;
+        visualH = r.height * fy;
       }
       let tx = result.x != null ? result.x : x0, ty = result.y != null ? result.y : y0;
       let left = r.left - x0 + tx, top = r.top - y0 + ty;
       if (ed.grid.snap && !resizing) {
-        left = snap(left); top = snap(top);
-        tx = left - r.left + x0; ty = top - r.top + y0;
+        const nl = snap(left), nt = snap(top);
+        tx += nl - left; ty += nt - top; left = nl; top = nt;
+        result.x = Math.round(tx); result.y = Math.round(ty);
       }
-      if (ed.grid.guides && (ed.el.parentElement || document.body)) {
-        const parent = ed.el.parentElement || document.body;
-        const candidates = [...parent.children].filter((c) => c !== ed.el && c !== ed.host);
+      if (ed.grid.guides && !resizing && ed.el.parentElement) {
+        const parent = ed.el.parentElement;
+        const candidates = [...parent.children].filter((c) => c !== ed.el && c !== ed.host && !c.closest(OWN_HOSTS));
         const threshold = 6;
-        let xDiff = threshold + 1, yDiff = threshold + 1;
-        let guideX = null, guideY = null;
+        let xDiff = threshold + 1, yDiff = threshold + 1, guideX = null, guideY = null;
         for (const c of candidates) {
           const cr = c.getBoundingClientRect();
           if (!cr.width && !cr.height) continue;
-          for (const a of [left, left + w / 2, left + w]) {
-            for (const b of [cr.left, cr.left + cr.width / 2, cr.left + cr.width]) {
-              const d = b - a;
-              if (Math.abs(d) < Math.abs(xDiff) && Math.abs(d) <= threshold) { xDiff = d; guideX = b; }
-            }
+          for (const a of [left, left + visualW / 2, left + visualW]) for (const b of [cr.left, cr.left + cr.width / 2, cr.left + cr.width]) {
+            const d = b - a; if (Math.abs(d) < Math.abs(xDiff) && Math.abs(d) <= threshold) { xDiff = d; guideX = b; }
           }
-          for (const a of [top, top + ht / 2, top + ht]) {
-            for (const b of [cr.top, cr.top + cr.height / 2, cr.top + cr.height]) {
-              const d = b - a;
-              if (Math.abs(d) < Math.abs(yDiff) && Math.abs(d) <= threshold) { yDiff = d; guideY = b; }
-            }
+          for (const a of [top, top + visualH / 2, top + visualH]) for (const b of [cr.top, cr.top + cr.height / 2, cr.top + cr.height]) {
+            const d = b - a; if (Math.abs(d) < Math.abs(yDiff) && Math.abs(d) <= threshold) { yDiff = d; guideY = b; }
           }
         }
-        if (guideX != null) {
-          tx += xDiff; left += xDiff;
-          guides.v.style.cssText = `display:block;left:${guideX}px;top:0px;height:100vh`;
-        }
-        if (guideY != null) {
-          ty += yDiff; top += yDiff;
-          guides.h.style.cssText = `display:block;top:${guideY}px;left:0px;width:100vw`;
-        }
+        if (guideX != null) { tx += xDiff; left += xDiff; result.x = Math.round(tx); guides.v.style.cssText = `display:block;left:${guideX}px;top:0px;height:100vh`; }
+        if (guideY != null) { ty += yDiff; top += yDiff; result.y = Math.round(ty); guides.h.style.cssText = `display:block;top:${guideY}px;left:0px;width:100vw`; }
       }
       set('translate', `${tx}px ${ty}px`);
-      // move the outline from the numbers we already know instead of measuring the page again
-      Object.assign(ed.hl.style, { display: 'block', left: left + 'px', top: top + 'px', width: w + 'px', height: ht + 'px' });
+      Object.assign(ed.hl.style, { display: 'block', left: left + 'px', top: top + 'px', width: visualW + 'px', height: visualH + 'px' });
     };
     const move = (ev) => { latest = { x: ev.clientX, y: ev.clientY }; if (!frame) frame = requestAnimationFrame(paint); };
     const up = () => {
@@ -2937,12 +3080,13 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       if (frame) { cancelAnimationFrame(frame); paint(); }
       hideGuides();
       if (before == null) el.removeAttribute('style'); else el.setAttribute('style', before);
-      setTimeout(() => { editDragging = false; }, 0); // after the observer has seen the restore
-      if (!result) return;
+      setTimeout(() => { editDragging = false; }, 0);
+      if (!result) { outline(ed.el); return; }
       change(() => {
         const [scope, sel] = target();
         const rules = ed.draft[scope] || (ed.draft[scope] = {});
         const p = rules[sel] = Object.assign(rules[sel] || {}, result, block ? { block: true } : {}, el.matches(CONTROLS) ? { fill: true } : {});
+        if (sizing) { delete p.scaleX; delete p.scaleY; }
         if (!page && p.layerPosition == null) p.layerPosition = nativePos;
       });
     };
@@ -2952,7 +3096,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     change(() => {
       const [scope, sel] = target(), props = (ed.draft[scope] || {})[sel];
       if (!props) return;
-      ['x', 'y', 'width', 'height', 'block'].forEach((k) => delete props[k]);
+      ['x', 'y', 'width', 'height', 'scaleX', 'scaleY', 'block', 'mt', 'mr', 'mb', 'ml'].forEach((k) => delete props[k]);
       if (props.z == null) delete props.layerPosition;
       if (Object.keys(props).every((k) => k === 'fill')) delete ed.draft[scope][sel];
     });
@@ -2972,6 +3116,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       const rules = ed.draft[scope] || (ed.draft[scope] = {});
       const props = rules[sel] || (rules[sel] = {});
       if (value == null) delete props[name]; else props[name] = value;
+      if (name === 'width' || name === 'height') ['mt', 'mr', 'mb', 'ml'].forEach((k) => delete props[k]);
       if (ed.el.matches(CONTROLS)) props.fill = true;
       if (Object.keys(props).every((k) => ['fill', 'block', 'layerPosition'].includes(k))) delete rules[sel];
     });
@@ -2983,15 +3128,17 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
   function select(el) {
     ed.el = el;
     const path = onePath(el), like = likeSel(el);
-    ed.all = !!like && !!(ed.draft['*'] || {})[like] && !(ed.draft[pageKey()] || {})[path];
-    ed.everywhere = !!(ed.draft['*'] || {})[path] || (!(ed.draft[pageKey()] || {})[path] && !path.includes(':nth-of-type'));
+    const has = (key) => !!(ed.draft[key] || {})[path];
+    ed.all = !!like && !!(ed.draft['*'] || {})[like] && !has(pageKey()) && !has(sectionKey());
+    ed.scope = has(pageKey()) && pageKey() !== sectionKey() ? 'page' : has(sectionKey()) ? 'section'
+      : has('*') || !path.includes(':nth-of-type') ? 'all' : 'section';
     if (!ed.everything && el.tagName === 'DIV' && kidsOf(el).length === 1) { ed.everything = true; ed.everythingBox.checked = true; } // otherwise it's hidden from the list
     for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) ed.open.add(p);
     drawEditor(); outline(el);
     const row = ed.root.querySelector('[aria-selected="true"]');
     if (row) row.scrollIntoView({ block: 'nearest' });
   }
-  const hiddenByYou = () => ['*', pageKey()].flatMap((s) => Object.entries(ed.draft[s] || {}).filter(([, p]) => p.hide).map(([sel]) => sel)).join(',') || 'dcts-none';
+  const hiddenByYou = () => scopesNow().flatMap((s) => Object.entries(ed.draft[s] || {}).filter(([, p]) => p.hide).map(([sel]) => sel)).join(',') || 'dcts-none';
   const isHiddenByYou = (el) => { try { return el.matches(hiddenByYou()); } catch (_) { return false; } };
   function treeRows(el, depth, out) {
     for (let kid of kidsOf(el)) {
@@ -3010,13 +3157,19 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     }
     return out;
   }
-  function setEverywhere(on) {
-    change(() => {
+  function scopePicker() {
+    const first = sectionKey();
+    const options = [['all', 'Every page'], ['section', 'All ' + first + ' pages']];
+    if (pageKey() !== first) options.push(['page', 'Only this page']);
+    const select = h('select', {}, options.map(([v, l]) => h('option', { value: v }, l)));
+    select.value = ed.scope;
+    select.addEventListener('change', () => change(() => {
       const [from, sel] = target();
-      ed.everywhere = on;
+      ed.scope = select.value;
       const [to] = target(), props = (ed.draft[from] || {})[sel];
       if (props && to !== from) { (ed.draft[to] || (ed.draft[to] = {}))[sel] = props; delete ed.draft[from][sel]; }
-    });
+    }));
+    return h('label', {}, h('span', {}, 'Applies to'), select);
   }
   function propPanel() {
     if (!ed.el) return h('p', {}, 'Click something on the page or in the list.');
@@ -3033,19 +3186,46 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
         if (props.layerPosition == null) { const pos = getComputedStyle(ed.el).position; props.layerPosition = pos === 'static' ? 'relative' : pos; }
       });
     };
-    const setPageOverlay = (on) => {
+    // mode: 'scroll' = lifted but moves with the page, 'page' = lifted and stays on screen, null = back to normal
+    const setLift = (mode) => {
+      const el = ed.el, seen = el.getBoundingClientRect(); // where it is now, before anything changes
       change(() => {
         const [scope, sel] = target();
         const rules = ed.draft[scope] || (ed.draft[scope] = {});
         const props = rules[sel] || (rules[sel] = {});
-        if (!on) { delete props.layerMode; delete props.layerLeft; delete props.layerTop; return; }
-        const r = ed.el.getBoundingClientRect();
-        props.layerMode = 'page';
-        props.layerLeft = Math.round(r.left - (props.x || 0)); // the translate is applied on top of left/top
-        props.layerTop = Math.round(r.top - (props.y || 0));
-        props.z = props.z != null ? props.z : 2147483646;
+        const wasLifted = !!props.layerMode;
+        ['layerMode', 'layerLeft', 'layerTop'].forEach((k) => delete props[k]);
+        if (!mode) return;
+        applyEdits(); // measure against the element's normal place
+        const cs = getComputedStyle(el), box = mode === 'scroll' ? el.offsetParent : null;
+        let left = seen.left, top = seen.top;
+        if (mode === 'scroll') {
+          if (box && box !== document.body && box !== document.documentElement) {
+            const b = box.getBoundingClientRect();
+            left -= b.left + box.clientLeft - box.scrollLeft; top -= b.top + box.clientTop - box.scrollTop;
+          } else { left += window.scrollX; top += window.scrollY; }
+        }
+        props.layerMode = mode;
+        props.layerLeft = Math.round(left - (props.x || 0) - (parseFloat(cs.marginLeft) || 0)); // the translate is applied on top
+        props.layerTop = Math.round(top - (props.y || 0) - (parseFloat(cs.marginTop) || 0));
+        props.z = props.z != null && wasLifted ? props.z : 999;
       });
     };
+    const followsScreen = now.layerMode === 'page' || (!now.layerMode && /^(?:fixed|sticky)$/.test(cs.position));
+    const setScrolling = (value) => {
+      if (value === 'screen') { setLift('page'); return; }
+      if (now.layerMode === 'page') { setLift('scroll'); return; }
+      change(() => { // something the site itself pins to the screen
+        const [scope, sel] = target();
+        const rules = ed.draft[scope] || (ed.draft[scope] = {});
+        const props = rules[sel] || (rules[sel] = {});
+        props.layerPosition = 'relative';
+        if (props.z == null) props.z = 1;
+      });
+    };
+    const scrolling = h('select', {}, h('option', { value: 'page' }, 'Moves with the page'), h('option', { value: 'screen' }, 'Stays on screen'));
+    scrolling.value = followsScreen ? 'screen' : 'page';
+    scrolling.addEventListener('change', () => setScrolling(scrolling.value));
     const colour = (label, key, from) => {
       const input = h('input', { type: 'color', value: now[key] || hexNow(ed.el, from) || '#000000' });
       input.addEventListener('change', () => setProp(key, input.value)); // on release, so no lag
@@ -3056,12 +3236,13 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       input.addEventListener('change', () => setProp(name, cssNum(input.value, type, max, type)));
       return h('label', {}, h('span', {}, label), input, reset(name));
     };
-    const group = (title, ...kids) => h('details', { open: !ed.closed.has(title), ontoggle: (e) => { if (e.target.open) ed.closed.delete(title); else ed.closed.add(title); } }, h('summary', {}, title), ...kids);
+    const group = (title, ...kids) => h('details', { open: !ed.closed.has(title), ontoggle: (e) => { if (!ed) return; if (e.target.open) ed.closed.delete(title); else ed.closed.add(title); } }, h('summary', {}, title), ...kids);
     return h('div', {}, h('b', {}, friendly(ed.el)),
       like ? check(`Change all like this (${document.querySelectorAll(like).length})`, ed.all, (v) => { ed.all = v; drawEditor(); }) : null,
-      ed.all && like ? null : check('On every page', ed.everywhere, setEverywhere),
+      ed.all && like ? null : scopePicker(),
       h('p', {}, 'Drag the ✥ to move it, or a corner dot to resize.'),
-      ['x', 'y', 'width', 'height'].some((k) => now[k] != null) ? h('button', { onclick: putBack }, 'Put position and size back') : null,
+      ['x', 'y', 'width', 'height', 'scaleX', 'scaleY'].some((k) => now[k] != null) ? h('button', { onclick: putBack }, 'Reset position and size') : null,
+      h('p', { class: 'hint' }, 'Corner dots change the real width and height, and nearby content stays in place. Table rows and cells are scaled instead.'),
       check('Hide it', !!now.hide, (v) => setProp('hide', v || null)),
       group('Transparency',
         h('label', {}, h('span', {}, 'Opacity'), h('input', {
@@ -3082,10 +3263,11 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
           onchange: (e) => setLayer(cssNum(e.target.value, -2147483648, 2147483647, 0))
         }), now.z != null ? h('button', { title: 'Reset', onclick: () => setLayer(null) }, '↺') : null),
         h('div', { class: 'layer-actions' },
-          h('button', { onclick: () => setLayer(2147483646) }, 'Bring to front'),
+          h('button', { onclick: () => setLayer(999) }, 'Bring to front'),
           h('button', { onclick: () => setLayer(-2147483648) }, 'Send to back')),
         h('div', { class: 'layer-actions' },
-          h('button', { onclick: () => setPageOverlay(now.layerMode !== 'page') }, now.layerMode === 'page' ? 'Use normal stacking' : 'Lift above page'))));
+          h('button', { onclick: () => setLift(now.layerMode ? null : 'scroll') }, now.layerMode ? 'Use normal stacking' : 'Lift above page')),
+        h('label', {}, h('span', {}, 'When scrolling'), scrolling)));
   }
   function drawEditor() {
     const tree = ed.root.querySelector('.tree'), top = tree.scrollTop;
@@ -3162,7 +3344,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
     h('div', { class: 'tree' }), h('div', { class: 'props' }),
     h('div', { class: 'bar' },
       h('button', { class: 'undo', onclick: () => { ed.draft = JSON.parse(ed.undo.pop()); ed.dirty = true; applyEdits(); drawEditor(); outline(ed.el); } }, '↶ Undo'),
-      h('button', { onclick: () => { if (window.confirm('Remove all edits for this page and all “like this” edits?')) change(() => { delete ed.draft['*']; delete ed.draft[pageKey()]; }); } }, 'Reset page'),
+      h('button', { onclick: () => { if (window.confirm('Remove all edits for this page and all “like this” edits?')) change(() => { scopesNow().forEach((key) => delete ed.draft[key]); }); } }, 'Reset page'),
       h('button', { class: 'save', onclick: () => closeEditor(true) }, 'Save & exit')));
     root.append(h('style', {}, `
       .side { position: fixed; top: 0; right: 0; bottom: 0; width: 290px; max-width: 80vw; display: flex; flex-direction: column; gap: 6px; padding: 8px; box-sizing: border-box;
@@ -3216,12 +3398,29 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
   }
   document.addEventListener('keydown', (e) => { if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); if (ed) closeEditor(false); else openEditor(); } });
   applyEdits();
-  setInterval(applyEdits, 500); // the site changes page without reloading
+  // The site changes page without reloading: react when the address changes.
+  let lastPath = location.pathname;
+  const onRoute = () => {
+    if (!document.getElementById('dcts-edit-style')) applyEdits();
+    if (location.pathname === lastPath) return;
+    lastPath = location.pathname;
+    syncDoomEasterEgg(); scheduleProfileMusicSync(); applyEdits();
+    if (ed) { ed.el = null; drawEditor(); outline(null); }
+  };
+  new MutationObserver(onRoute).observe(document.documentElement, { childList: true, subtree: true });
+  window.addEventListener('popstate', onRoute);
+  if (window.navigation) window.navigation.addEventListener('currententrychange', onRoute);
 
   // 10. Sync between tabs
   if (typeof GM_addValueChangeListener === 'function') {
     const resync = (n, o, v, remote) => {
       if (!remote) return;
+      if (n === KEY_LAYOUT) {
+        layoutOn = GM_getValue(KEY_LAYOUT, false) === true;
+        applyTheme();
+        if (ui.win) renderTab(true);
+        return;
+      }
       if (n === KEY_CHRISTMAS) {
         christmasVisible = GM_getValue(KEY_CHRISTMAS, true) !== false;
         applyTheme();
@@ -3238,7 +3437,7 @@ html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${dra
       if (!ed) { edits = readEdits(); applyEdits(); } // a theme switched in another tab brings its page edits along
       if (ui.win) renderAll();
     };
-    [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS].forEach((k) => GM_addValueChangeListener(k, resync));
+    [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS, KEY_LAYOUT].forEach((k) => GM_addValueChangeListener(k, resync));
     GM_addValueChangeListener(KEY_EDITS, (n, o, v, remote) => { if (remote && !ed) { edits = readEdits(); applyEdits(); } });
   }
 })();
