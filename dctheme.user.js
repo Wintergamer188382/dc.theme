@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.4
+// @version      1.5
 // @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
@@ -50,7 +50,7 @@
     panelOpacity: 100, panelBlur: 0,
     bgImage: '', bgSize: 'cover', bgFixed: true,
     logoVariant: 'auto',      // auto = match the logo to the theme, site = leave alone
-    accentButtons: false, compactMode: false, themedScrollbars: true, deepTheme: true,
+    snatched: true, accentButtons: false, compactMode: false, themedScrollbars: true, deepTheme: true,
     sections: {}, customCSS: ''
   });
 
@@ -311,6 +311,7 @@
     p.bgFixed = r.bgFixed !== false;
     p.logoVariant = oneOf(r.logoVariant, ['auto', 'site'], 'auto');
     p.accentButtons = r.accentButtons === true;
+    p.snatched = r.snatched !== false;
     p.compactMode = r.compactMode === true;
     p.themedScrollbars = r.themedScrollbars !== false;
     p.deepTheme = r.deepTheme !== false;
@@ -450,6 +451,30 @@
     const hs = def.hideSel || def.box;
     if (v.hide && hs.length) out += `${hs.join(', ')} { display: none !important; }\n`;
     return out;
+  }
+
+  function snatchedCSS(p) {
+    const c = palette(p);
+    const lab = (h) => toOklab(parseHex(h) || [0, 0, 0]);
+    const gap = (a, b) => Math.hypot(...lab(a).map((v, i) => v - lab(b)[i]));
+    // Pick whichever highlight differs most from this theme's own colours.
+    const choices = isDark(p) ? ['#ffd21f', '#ff4fa3', '#22d3ee', '#ff8a1f'] : ['#d9480f', '#c2187a', '#0b7285', '#6d28d9'];
+    const score = (h) => Math.min(...[c.surface, p.text, p.accent, p.link].map((x) => gap(h, x)));
+    const hl = choices.reduce((best, h) => (score(h) > score(best) ? h : best));
+    // Tint the row as strongly as possible while the title stays readable.
+    let t = 0.34;
+    while (t > 0.14 && (contrast(p.link, mix(c.surface, hl, t)) < 3.5 || contrast(p.text, mix(c.surface, hl, t)) < 4.5)) t -= 0.04;
+    const row = mix(c.surface, hl, t);
+    const w = 'html:not(#dcts-s) body';
+    const cell = `${w} .table.dc-torrent-table > tbody > tr.is-snatched > td`;
+    const card = `${w} article.torrent-mobile-card.is-snatched`;
+    return `
+${cell} { background-color: ${row} !important; background-image: none !important; border-top: 2px solid ${hl} !important; border-bottom: 2px solid ${hl} !important; }
+${cell}:first-child { box-shadow: inset 7px 0 0 ${hl} !important; }
+${card} { background-color: ${row} !important; background-image: none !important; border: 2px solid ${hl} !important; box-shadow: inset 7px 0 0 ${hl} !important; }
+${w} .torrent-meta-badge.snatched-badge, ${w} .torrent-meta-badge.snatched-badge * { color: ${onColor(hl)} !important; }
+${w} .torrent-meta-badge.snatched-badge { background-color: ${hl} !important; border-color: ${hl} !important; font-weight: 800 !important; }
+`;
   }
 
   function buildCSS(p) {
@@ -685,6 +710,7 @@ html body #__nuxt .pv-btn-primary *,
 html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accent) !important; }
 `);
     SECTIONS.forEach((def) => { const s = sectionCSS(def, (p.sections || {})[def.id]); if (s) css.push(s); });
+    if (p.snatched) css.push(snatchedCSS(p));
     css.push(p.customCSS || '');
     css.push(`${WRAP([USERNAMES])} {
   color: var(--dcts-site-user-color, inherit) !important;
@@ -698,7 +724,8 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
   }
 
   // 8. Applying the theme
-  const active = () => enabled && !isDefault() && !comparing;
+  const untouched = () => same(draft, normalize(DEFAULTS));
+  const active = () => enabled && !isDefault() && !comparing && !untouched();
   function ensureStyleTag() {
     let tag = document.getElementById(STYLE_ID);
     if (!tag) { tag = document.createElement('style'); tag.id = STYLE_ID; document.documentElement.appendChild(tag); }
@@ -715,9 +742,11 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     const css = [nowActive ? buildCSS(draft) : '', globalCSS].filter(Boolean).join('\n');
     const tag = ensureStyleTag();
     if (css !== lastCSS || tag.textContent !== css) { tag.textContent = css; lastCSS = css; }
-    syncEditorFrames();
+    if (!dragging) { syncEditorFrames(); syncIRCFrames(); }
     if ((useDeep && !deep.scanned) || (nowActive && !deep.userStylesScanned)) scheduleScan(true);
   }
+  let dragging = false, applyCost = 0;
+  let editDragging = false; // true while an element is being dragged in the page editor
   let applyQueued = false, applyFrame = 0, lastThemeApply = -Infinity;
   function applyThemeSoon(force = false) {
     if (force) {
@@ -730,10 +759,13 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     if (applyQueued) return;
     applyQueued = true;
     const paint = (time) => {
-      if (time - lastThemeApply < 33) { applyFrame = requestAnimationFrame(paint); return; }
+      if (time - lastThemeApply < Math.max(dragging ? 120 : 33, applyCost * 3)) { applyFrame = requestAnimationFrame(paint); return; }
       applyQueued = false;
-      lastThemeApply = time;
+      const t0 = performance.now();
       applyTheme();
+      if (document.body) void document.body.offsetHeight; // include the restyle in the timing
+      applyCost = Math.min(150, performance.now() - t0);
+      lastThemeApply = performance.now();
     };
     applyFrame = requestAnimationFrame(paint);
   }
@@ -769,7 +801,7 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
     ['fontStyle', '--dcts-site-user-font-style'], ['lineHeight', '--dcts-site-user-line-height']
   ];
   const deep = { L0: 0.15, scanned: false, userStylesScanned: false, timer: 0, lastRun: 0, full: false, pending: new Set(), stats: { elements: 0, bg: 0, fg: 0, bd: 0 } };
-  const deepWanted = () => enabled && !isDefault() && !!draft.deepTheme;
+  const deepWanted = () => enabled && !isDefault() && !untouched() && !!draft.deepTheme;
 
   function parseCSSColor(str) {
     const s = String(str || '').trim().toLowerCase();
@@ -949,6 +981,7 @@ html body #__nuxt .torrent-action-download * { color: var(--dcts-on-button-accen
         n.nodeType === 1 && (n.matches(EDITOR_FRAME_SELECTOR) || n.querySelector(EDITOR_FRAME_SELECTOR))));
       if (editorFrameAdded) syncEditorFrames();
       scheduleProfileMusicSync();
+      if (editDragging) return; // the drag preview rewrites inline styles: don't re-scan the page for that
       if (!deepWanted() && !active()) return;
       for (const m of muts) {
         if (m.type === 'attributes') { if (m.target.nodeType === 1 && m.target.id !== STYLE_ID) deep.pending.add(m.target); continue; }
@@ -1019,6 +1052,62 @@ a { color: ${draft.link} !important; }`;
         if (next !== srcdoc) current.setAttribute('srcdoc', next);
       });
     }, 250);
+  }
+
+  // IRC chat: a sandboxed srcdoc frame, so the theme has to be written into its HTML.
+  const IRC_FRAME_SELECTOR = 'iframe[title="digitalcore IRC" i]';
+  const IRC_FRAME_STYLE_ID = 'dcts-irc-theme-style';
+  const ircFrames = new WeakSet();
+
+  function ircFrameCSS() {
+    const c = palette(draft);
+    const font = draft.fontFamily && draft.fontFamily !== 'inherit' ? `font-family: ${draft.fontFamily} !important;` : '';
+    const size = draft.fontSize > 0 ? `font-size: ${Number(draft.fontSize)}px !important;` : '';
+    const raised = mix(c.surface2, draft.text, 0.1);
+    const vars = Object.entries({
+      '--bg': draft.bg, '--sidebar': c.surface, '--panel': c.surface, '--text': draft.text,
+      '--muted': c.muted, '--faint': mix(c.muted, draft.bg, 0.18), '--line': c.border,
+      '--hover': c.surface2, '--accent': draft.accent,
+      // DigitalCore's skin paints headings, panels and buttons from these
+      '--dc-bg': draft.bg, '--dc-surface-0': c.surface, '--dc-surface-2': c.surface2, '--dc-surface-3': raised,
+      '--dc-border': c.border, '--dc-border-strong': mix(c.border, draft.text, 0.2),
+      '--dc-text': draft.text, '--dc-text-soft': mix(draft.text, draft.bg, 0.2), '--dc-muted': c.muted,
+      '--dc-link': draft.link, '--dc-link-hover': mix(draft.link, draft.text, 0.2),
+      '--dc-btn-top': c.surface2, '--dc-btn-bottom': c.surface2, '--dc-btn-border': c.border,
+      '--dc-btn-text': draft.text, '--dc-btn-hover-top': raised, '--dc-btn-hover-bottom': raised,
+      '--dc-panel-top': c.surface, '--dc-panel-bottom': c.surface,
+      '--dc-panel-head-top': c.surface2, '--dc-panel-head-bottom': c.surface2
+    }).map(([k, v]) => `${k}: ${v} !important;`).join(' ');
+    return `:root { color-scheme: ${isDark(draft) ? 'dark' : 'light'} !important; ${font} ${size} }
+html, body { background: ${draft.bg} !important; color: ${draft.text} !important; }
+html body .chat-app, html body .site-chat[data-site] { ${vars} background: ${draft.bg} !important; color: ${draft.text} !important; }`;
+  }
+
+  function replaceSandboxedIRCStyle(srcdoc, css) {
+    // Appended at the very end, so it can't land inside the chat's own scripts.
+    const clean = srcdoc.replace(/<style id="dcts-irc-theme-style">[\s\S]*?<\/style>/g, '');
+    return css ? `${clean}<style id="${IRC_FRAME_STYLE_ID}">${css}</style>` : clean;
+  }
+
+  function syncIRCFrames() {
+    for (const frame of document.querySelectorAll(IRC_FRAME_SELECTOR)) {
+      if (!ircFrames.has(frame)) {
+        frame.addEventListener('load', syncIRCFrames);
+        ircFrames.add(frame);
+      }
+      const srcdoc = frame.getAttribute('srcdoc');
+      if (srcdoc == null) continue;
+      const next = replaceSandboxedIRCStyle(srcdoc, active() ? ircFrameCSS() : '');
+      if (next !== srcdoc) frame.setAttribute('srcdoc', next); // only when it changes: this reloads the chat
+    }
+  }
+
+  let ircTimer = 0;
+  function startIRCObserver() {
+    new MutationObserver(() => {
+      clearTimeout(ircTimer);
+      ircTimer = setTimeout(syncIRCFrames, 150);
+    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['srcdoc'] });
   }
 
   function syncEditorFrames() {
@@ -1636,7 +1725,7 @@ a { color: ${draft.link} !important; }`;
   new MutationObserver(keepLast).observe(document.documentElement, { childList: true, subtree: false });
   const watchHead = () => { if (document.head) new MutationObserver(keepLast).observe(document.head, { childList: true }); };
   const boot = () => {
-    watchHead(); keepLast(); ensureNavButton(); syncEditorFrames(); startDeepObservers();
+    watchHead(); keepLast(); ensureNavButton(); syncEditorFrames(); syncIRCFrames(); startIRCObserver(); startDeepObservers();
     document.querySelectorAll('[data-dcts-owner-rainbow]').forEach((el) => el.removeAttribute('data-dcts-owner-rainbow'));
     syncProfileMusicWidget(); syncDoomEasterEgg(); scheduleScan(true);
     setInterval(syncDoomEasterEgg, 500);
@@ -1650,6 +1739,8 @@ a { color: ${draft.link} !important; }`;
     :host { all: initial; color-scheme: inherit; }
     * { box-sizing: border-box; }
     :focus-visible { outline: 2px solid var(--studio-accent, #8fb4ff); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .card[aria-pressed="true"] { outline: 2px solid var(--studio-accent, #8fb4ff); }
     .gear { position: fixed; left: 16px; bottom: 16px; width: 40px; height: 40px; border-radius: 8px;
       background: var(--studio-surface, #23252c); color: var(--studio-text, #fff);
       border: 1px solid var(--studio-border, #50535f); font: 20px/1 system-ui, sans-serif; cursor: pointer; z-index: 2147483647; padding: 0;
@@ -1868,6 +1959,7 @@ a { color: ${draft.link} !important; }`;
     syncStudioTheme();
     const locked = isLocked();
     ui.gear.classList.toggle('dirty', dirty);
+    ui.saveBtn.hidden = ui.revertBtn.hidden = !dirty;
     ui.saveBtn.disabled = locked || !dirty;
     ui.revertBtn.disabled = locked || !dirty;
     if (ui.undoBtn) { ui.undoBtn.disabled = locked || !undoStack.length; ui.redoBtn.disabled = locked || !redoStack.length; }
@@ -1880,10 +1972,18 @@ a { color: ${draft.link} !important; }`;
       [...ui.pal.children].forEach((el, i) => { el.style.background = [draft.bg, c.surface, c.surface2, draft.accent, draft.link][i]; });
     }
   }
-  function afterChange() { applyThemeSoon(); updateChrome(); refreshers.forEach((f) => f()); }
+  function afterChange() { applyThemeSoon(); if (dragging) return; updateChrome(); refreshers.forEach((f) => f()); }
 
+  function forkTheme() {
+    const name = uniqueIn(presets, isDefault() ? 'My theme' : presetBaseName(activeName).slice(0, 30) + ' (mine)');
+    commit((p) => { p[name] = normalize(draft); });
+    carryEdits(activeName, name, true);
+    activeName = name;
+    GM_setValue(KEY_ACTIVE, name);
+    toast('Saved as your own theme: “' + name + '”');
+  }
   function edit(fn, tag) {
-    if (isLocked()) return;
+    if (isLocked()) forkTheme();
     const now = Date.now();
     if (!tag || tag !== lastTag || now - lastEditAt > 800) { // one undo step per burst of the same control
       undoStack.push(clone(draft));
@@ -1934,12 +2034,14 @@ a { color: ${draft.link} !important; }`;
     return !dirty || askConfirm('Discard unsaved changes?', 'You have changes to “' + activeName + '” that are not saved.', 'Discard', true);
   }
   function switchTo(name) {
+    if (ed) closeEditor(true, true); // keeps the edits with the theme they were made on
     activeName = name;
     GM_setValue(KEY_ACTIVE, name);
-    loadDraft(); applyTheme(); renderAll();
+    loadDraft(); applyTheme(); applyEdits(); renderAll();
   }
   function createPreset(name, values) {
     commit((p) => { p[name] = normalize(values); });
+    carryEdits(activeName, name, true);
     switchTo(name);
   }
   const nameCheck = (v) => !v ? 'Please enter a name.' : v === LOCKED ? '“Default” is reserved.' : v.startsWith(BUILTIN_PREFIX) ? 'That name prefix is reserved.'
@@ -1955,70 +2057,128 @@ a { color: ${draft.link} !important; }`;
     const p = cur();
     const emptyLabel = opts.auto ? 'auto' : opts.empty || '';
     const shown = () => hexOf(cur()[key], opts.auto ? opts.auto(cur()) : opts.fallback || '#000000');
-    const input = h('input', { type: 'color', disabled: isLocked(), value: shown(), 'aria-label': text });
-    input.addEventListener('input', () => { edit((d) => { d[key] = input.value; }, 'c:' + key); });
-    input.addEventListener('change', () => applyThemeSoon(true));
+    const input = h('input', { type: 'color', value: shown(), 'aria-label': text });
+    input.addEventListener('input', () => { dragging = true; edit((d) => { d[key] = input.value; }, 'c:' + key); });
+    const done = () => { if (!dragging) return; dragging = false; applyThemeSoon(true); updateChrome(); refreshers.forEach((f) => f()); };
+    input.addEventListener('change', done);
+    input.addEventListener('blur', done);
     let btn = null;
     if (emptyLabel) {
-      btn = h('button', { class: 'mini', type: 'button', disabled: isLocked(), title: opts.auto ? 'Derive from background and text' : 'Use the site’s own colour',
+      btn = h('button', { class: 'mini', type: 'button', title: opts.auto ? 'Derive from background and text' : 'Use the site’s own colour',
         onclick: () => { edit((d) => { d[key] = ''; }); input.value = shown(); } }, emptyLabel);
       refreshers.push(() => { if (!cur()[key]) input.value = shown(); });
     }
     return labelled(text, input, btn);
   }
   function numberField(text, key, min, max, hint) {
-    const input = h('input', { type: 'number', disabled: isLocked(), value: cur()[key], min, max, 'aria-label': text });
+    const input = h('input', { type: 'number', value: cur()[key], min, max, 'aria-label': text });
     input.addEventListener('input', () => edit((d) => { d[key] = cssNum(input.value, min, max, 0); }, 'n:' + key));
     return labelled(text, input, h('span', { class: 'hint' }, hint || ''));
   }
   function rangeField(text, key, min, max, fmt) {
     const out = h('span', { class: 'hint' }, fmt(cur()[key]));
-    const input = h('input', { type: 'range', disabled: isLocked(), value: cur()[key], min, max, step: 1, 'aria-label': text });
+    const input = h('input', { type: 'range', value: cur()[key], min, max, step: 1, 'aria-label': text });
     input.addEventListener('input', () => { const v = Number(input.value); edit((d) => { d[key] = v; }, 'r:' + key); out.textContent = fmt(v); });
     return labelled(text, input, out);
   }
   function selectField(text, key, options) { // options: [[value, label], ...]
-    const input = h('select', { disabled: isLocked(), 'aria-label': text }, options.map(([v, l]) => h('option', { value: v }, l)));
+    const input = h('select', { 'aria-label': text }, options.map(([v, l]) => h('option', { value: v }, l)));
     input.value = cur()[key];
     input.addEventListener('change', () => edit((d) => { d[key] = input.value; }));
     return labelled(text, input);
   }
   function checkField(text, key) {
-    const input = h('input', { type: 'checkbox', disabled: isLocked(), checked: !!cur()[key] });
+    const input = h('input', { type: 'checkbox', checked: !!cur()[key] });
     input.addEventListener('change', () => edit((d) => { d[key] = input.checked; }));
     return h('label', { class: 'check' }, input, text);
   }
-  const lockNote = () => (isLocked() ? h('div', { class: 'lock' }, '🔒 ', h('b', {}, isDefault() ? 'Default' : 'Built-in theme'),
-    isDefault() ? ' is the original site and cannot be changed. Choose Duplicate above to create an editable copy, or pick a built-in theme below.'
-      : ' is ready to use and read-only. Choose Duplicate above to make an editable copy.') : null);
+  // Themes and Customise tabs
+  const FRIENDLY = { [LOCKED]: 'Original site' };
+  const themeName = (n) => FRIENDLY[n] || presetDisplayName(n);
+  async function makeCopy() {
+    const base = isDefault() ? 'My theme' : presetBaseName(activeName) + ' (mine)';
+    createPreset(uniqueIn(presets, base.slice(0, 36)), draft);
+    ui.tab = 'custom'; renderTab();
+    toast('Made your own copy. Change anything, then press Save.');
+  }
+  const section = (title, ...kids) => h('details', { open: openSections.has(title), ontoggle: (e) => { if (e.target.open) openSections.add(title); else openSections.delete(title); } },
+    h('summary', {}, h('span', { class: 'nm' }, title)), h('div', { class: 'inner' }, ...kids));
 
-  // Theme tab
+  function themeCard(name) {
+    const p = presets[name], c = palette(p);
+    return h('button', { type: 'button', class: 'card', 'aria-pressed': String(activeName === name), onclick: async () => {
+      if (name === activeName || !(await confirmDiscard())) return;
+      if (!enabled) { enabled = true; GM_setValue(KEY_ENABLED, true); }
+      switchTo(name);
+    } }, h('span', { class: 'sw' }, [p.bg, c.surface, p.accent, p.link].map((x) => h('i', { style: 'background:' + x }))), h('span', {}, themeName(name)));
+  }
+
+  function manageRow() {
+    return h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'mini', onclick: async () => {
+        const name = await askText('Copy theme', 'Name for the copy:', uniqueIn(presets, presetBaseName(activeName) + ' copy'), { ok: 'Copy', validate: nameCheck });
+        if (name) createPreset(name, draft);
+      } }, 'Duplicate'),
+      h('button', { type: 'button', class: 'mini', disabled: isLocked(), onclick: async () => {
+        const name = await askText('Rename theme', 'New name:', activeName, { ok: 'Rename', validate: (v) => (v === activeName ? '' : nameCheck(v)) });
+        if (!name || name === activeName) return;
+        const old = activeName;
+        commit((all) => { const rebuilt = {}; for (const [k, v] of Object.entries(all)) rebuilt[k === old ? name : k] = v; Object.keys(all).forEach((k) => delete all[k]); Object.assign(all, rebuilt); });
+        carryEdits(old, name); activeName = name; GM_setValue(KEY_ACTIVE, name); renderAll();
+      } }, 'Rename'),
+      h('button', { type: 'button', class: 'mini danger', disabled: isLocked(), onclick: async () => {
+        if (!(await askConfirm('Delete theme?', 'Delete “' + activeName + '”? This cannot be undone.', 'Delete', true))) return;
+        const gone = activeName;
+        commit((all) => { delete all[gone]; });
+        edits = readEdits(); delete edits.themes[gone]; GM_setValue(KEY_EDITS, JSON.stringify(edits));
+        dirty = false;
+        switchTo(LOCKED);
+      } }, 'Delete'));
+  }
+
+  async function resetBuiltins() {
+    if (!(await askConfirm('Reset built-in themes?', 'This removes every change made to the original site and the ready-made themes. Your own themes are kept.', 'Reset', true))) return;
+    if (ed) { ed.dirty = false; closeEditor(false); }
+    edits = readEdits();
+    Object.keys(edits.themes).filter((n) => n === LOCKED || isBuiltinName(n)).forEach((n) => delete edits.themes[n]);
+    GM_setValue(KEY_EDITS, JSON.stringify(edits));
+    presets = loadPresets().presets;
+    if (isLocked()) loadDraft();
+    applyTheme(); applyEdits(); renderAll();
+    toast('Built-in themes are back to normal.');
+  }
+
   function tabTheme() {
     const root = h('div');
-    const christmasToggle = h('input', { type: 'checkbox', checked: christmasVisible, 'aria-label': 'Show Christmas decorations' });
-    christmasToggle.addEventListener('change', () => {
-      christmasVisible = christmasToggle.checked;
-      GM_setValue(KEY_CHRISTMAS, christmasVisible);
-      applyTheme();
-    });
-    root.append(h('label', { class: 'check' }, christmasToggle, 'Show Christmas decorations'),
-      h('div', { class: 'hint', style: 'margin-bottom:10px' }, 'Turn this off to hide the seasonal lights, snow, and hat. This works with every theme, including Default.'));
-    root.append(lockNote());
+    const names = Object.keys(presets);
+    const mine = names.filter((n) => n !== LOCKED && !isBuiltinName(n));
+    root.append(h('div', { class: 'hint', style: 'margin-bottom:10px' }, 'Click a theme to use it. To change one, open Custom theme.'));
+    if (mine.length) root.append(h('h4', {}, 'Your themes'), h('div', { class: 'tpl' }, mine.map(themeCard)));
+    root.append(h('h4', {}, 'Ready-made'), h('div', { class: 'tpl' }, names.filter((n) => !mine.includes(n)).map(themeCard)));
+    root.append(h('h4', {}, 'Selected: ' + themeName(activeName)), manageRow());
+    const xmas = h('input', { type: 'checkbox', checked: christmasVisible });
+    xmas.addEventListener('change', () => { christmasVisible = xmas.checked; GM_setValue(KEY_CHRISTMAS, christmasVisible); applyTheme(); });
+    root.append(h('label', { class: 'check', style: 'margin-top:12px' }, xmas, 'Show Christmas decorations'));
+    root.append(h('button', { type: 'button', style: 'margin-top:12px; width:100%', onclick: resetBuiltins }, '⟳ Reset built-in themes'));
+    return root;
+  }
 
-    root.append(h('h4', {}, 'Built-in themes'));
-    const grid = h('div', { class: 'tpl' });
-    TEMPLATES.forEach((t) => {
-      const full = normalize(t.v), c = palette(full);
-      const key = builtinKey(t.name);
-      grid.append(h('button', { type: 'button', title: 'Use the ' + t.name + ' built-in theme', 'aria-pressed': String(activeName === key), onclick: async () => {
-        if (!(await confirmDiscard())) return;
-        switchTo(key);
-      } },
-      h('span', { class: 'sw' }, [full.bg, c.surface, full.accent, full.link].map((x) => h('i', { style: 'background:' + x }))), t.name));
-    });
-    root.append(h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Click a theme to equip it instantly. Duplicate it above if you want to edit it.'));
-    root.append(grid);
+  function lockNote() {
+    return isLocked() ? h('div', { class: 'lock' }, h('div', { style: 'margin-bottom:8px' }, 'This theme is ready-made, so it can’t be changed directly.'),
+      h('button', { type: 'button', class: 'primary', onclick: makeCopy }, 'Make an editable copy')) : null;
+  }
 
+  async function createNew() {
+    if (!(await confirmDiscard())) return;
+    const name = uniqueIn(presets, 'My theme');
+    commit((p) => { p[name] = normalize(DEFAULTS); });
+    switchTo(name);
+    toast('Created “' + name + '”. It looks like the original site until you change something.');
+  }
+  function tabCustom() {
+    const root = h('div');
+    root.append(h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', onclick: createNew }, '+ Create new')),
+      h('div', { class: 'hint', style: 'margin-bottom:10px' }, isLocked() ? 'Create a new theme, or change anything below to get your own copy of this one.' : 'Editing: ' + themeName(activeName)));
     root.append(h('h4', {}, 'Colours'));
     root.append(h('div', { class: 'grid' },
       colorField('Background', 'bg'), colorField('Text', 'text'),
@@ -2045,12 +2205,12 @@ a { color: ${draft.link} !important; }`;
       colorField('Success', 'success', { empty: 'site', fallback: '#22c55e' }), colorField('Warning', 'warning', { empty: 'site', fallback: '#f59e0b' }),
       colorField('Error', 'error', { empty: 'site', fallback: '#ef4444' }), colorField('Info', 'info', { empty: 'site', fallback: '#38bdf8' })));
     root.append(h('div', { style: 'margin-top:10px' },
-      checkField('Use the accent colour on all buttons', 'accentButtons'), checkField('Match scrollbars to the theme', 'themedScrollbars'),
+      checkField('Use the accent colour on all buttons', 'accentButtons'), checkField('Match scrollbars to the theme', 'themedScrollbars'), checkField('Highlight snatched torrents', 'snatched'), checkField('Compact mode', 'compactMode'),
       checkField('Auto-theme parts the site colours itself (recommended)', 'deepTheme'),
       h('div', { class: 'hint' }, 'Finds panels, rows, badges and text the site paints with its own colours and recolours them to match. Brand colours, rank names and anything over an image are left alone.')));
 
     root.append(h('h4', {}, 'Font'));
-    const fontSelect = h('select', { disabled: isLocked(), 'aria-label': 'Built-in font' },
+    const fontSelect = h('select', { 'aria-label': 'Built-in font' },
       FONT_STACKS.map(([value, label]) => h('option', { value }, label)));
     fontSelect.value = FONT_STACKS.some(([value]) => value === cur().fontFamily) ? cur().fontFamily : '';
     fontSelect.addEventListener('change', () => {
@@ -2059,7 +2219,7 @@ a { color: ${draft.link} !important; }`;
         customFont.value = '';
       }
     });
-    const customFont = h('input', { type: 'text', disabled: isLocked(), value: FONT_STACKS.some(([value]) => value === cur().fontFamily) ? '' : cur().fontFamily,
+    const customFont = h('input', { type: 'text', value: FONT_STACKS.some(([value]) => value === cur().fontFamily) ? '' : cur().fontFamily,
       placeholder: 'Or enter a CSS font stack', 'aria-label': 'Custom font stack' });
     customFont.addEventListener('input', () => {
       fontSelect.value = '';
@@ -2161,7 +2321,6 @@ a { color: ${draft.link} !important; }`;
   // Layout tab
   function tabLayout() {
     const root = h('div');
-    root.append(lockNote());
     root.append(h('h4', {}, 'Shape and depth'));
     root.append(rangeField('Corner radius', 'radius', -1, 40, (v) => (v < 0 ? 'site default' : v + 'px')));
     root.append(rangeField('Panel opacity', 'panelOpacity', 20, 100, (v) => v + '%'));
@@ -2396,53 +2555,36 @@ a { color: ${draft.link} !important; }`;
     }
   }
 
+  function tabWip() {
+    return h('div', {}, h('h4', {}, 'Sitewide editor (work in progress)'),
+      h('p', { class: 'hint' }, 'Click anything on the site to hide, move, resize or recolour it. Saving on the original or a ready-made theme creates a new theme for you.'),
+      h('button', { type: 'button', class: 'primary', title: 'Alt+Shift+E', onclick: openEditor }, '✎ Edit page'));
+  }
+
   // Header, tabs and chrome
+  const EXPERT = [['custom', 'Colours'], ['sections', 'Areas'], ['layout', 'Layout'], ['advanced', 'Advanced']];
+  const mainTab = () => (EXPERT.some(([id]) => id === ui.tab) ? 'custom' : ui.tab);
   function renderTab(keepScroll) {
     if (!ui.body) return;
     const top = keepScroll ? ui.body.scrollTop : 0;
     refreshers = [];
     ui.body.textContent = '';
-    ui.body.append(({ theme: tabTheme, sections: tabSections, layout: tabLayout, advanced: tabAdvanced })[ui.tab]());
+    if (mainTab() === 'custom') ui.body.append(h('div', { class: 'row' }, EXPERT.map(([id, label]) =>
+      h('button', { type: 'button', class: 'mini' + (ui.tab === id ? ' primary' : ''), onclick: () => { ui.tab = id; renderTab(); } }, label))));
+    ui.body.append(({ theme: tabTheme, wip: tabWip, custom: tabCustom, sections: tabSections, layout: tabLayout, advanced: tabAdvanced })[ui.tab]());
     ui.body.scrollTop = top;
-    [...ui.tabsEl.children].forEach((b) => { const on = b.dataset.tab === ui.tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+    [...ui.tabsEl.children].forEach((b) => { const on = b.dataset.tab === mainTab(); b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
     updateChrome();
   }
 
   function renderHead() {
     ui.head.textContent = '';
-    const sel = h('select', { 'aria-label': 'Theme' }, Object.keys(presets).map((n) => h('option', { value: n, selected: n === activeName },
-      n === LOCKED ? 'Default' : presetDisplayName(n))));
-    sel.addEventListener('change', async () => {
-      if (!(await confirmDiscard())) { sel.value = activeName; return; }
-      switchTo(sel.value);
-    });
+    ui.pal = null;
     const onCb = h('input', { type: 'checkbox', checked: enabled });
     onCb.addEventListener('change', () => { enabled = onCb.checked; GM_setValue(KEY_ENABLED, enabled); applyTheme(); });
-    ui.pal = h('span', { class: 'pal', 'aria-hidden': 'true', title: 'Background, panels, raised, accent, links' }, [0, 1, 2, 3, 4].map(() => h('i')));
     ui.undoBtn = h('button', { type: 'button', class: 'mini', title: 'Undo (Ctrl+Z)', onclick: undo }, '↶ Undo');
     ui.redoBtn = h('button', { type: 'button', class: 'mini', title: 'Redo (Ctrl+Y)', onclick: redo }, '↷ Redo');
-    ui.head.append(
-      h('div', { class: 'bar1' }, sel, ui.pal, h('label', { class: 'onoff', title: 'Turn the whole theme on or off' }, onCb, 'On')),
-      h('div', { class: 'bar2' },
-        h('button', { type: 'button', class: 'mini', title: 'Copy this theme under a new name', onclick: async () => {
-          const name = await askText('Duplicate theme', 'Name for the copy:', uniqueIn(presets, presetBaseName(activeName) + ' copy'), { ok: 'Duplicate', validate: nameCheck });
-          if (name) createPreset(name, draft);
-        } }, 'Duplicate'),
-        h('button', { type: 'button', class: 'mini', disabled: isLocked(), onclick: async () => {
-          const name = await askText('Rename theme', 'New name:', activeName, { ok: 'Rename', validate: (v) => (v === activeName ? '' : nameCheck(v)) });
-          if (!name || name === activeName) return;
-          const old = activeName;
-          commit((all) => { const rebuilt = {}; for (const [k, v] of Object.entries(all)) rebuilt[k === old ? name : k] = v; Object.keys(all).forEach((k) => delete all[k]); Object.assign(all, rebuilt); });
-          activeName = name; GM_setValue(KEY_ACTIVE, name); renderHead(); updateChrome();
-        } }, 'Rename'),
-        h('button', { type: 'button', class: 'mini danger', disabled: isLocked(), onclick: async () => {
-          if (!(await askConfirm('Delete theme?', 'Delete “' + activeName + '”? This cannot be undone.', 'Delete', true))) return;
-          const gone = activeName;
-          commit((all) => { delete all[gone]; });
-          dirty = false;
-          switchTo(Object.keys(presets).find((n) => n !== LOCKED) || LOCKED);
-        } }, 'Delete'),
-        h('span', { class: 'sp' }), ui.undoBtn, ui.redoBtn));
+    ui.head.append(h('div', { class: 'bar2' }, h('label', { class: 'onoff' }, onCb, 'Enable theme'), h('span', { class: 'sp' }), ui.undoBtn, ui.redoBtn));
   }
   function renderAll() { renderHead(); renderTab(); }
 
@@ -2524,20 +2666,20 @@ a { color: ${draft.link} !important; }`;
 
     ui.gear = h('button', { class: 'gear', type: 'button', title: 'dc.theme (Alt+Shift+T)', 'aria-label': 'Open dc.theme', 'aria-expanded': 'false', onclick: toggleWindow }, '⚙', h('span', { class: 'dot' }));
     ui.head = h('div');
-    ui.tabsEl = h('div', { class: 'tabs', role: 'tablist' }, [['theme', 'Theme'], ['sections', 'Areas'], ['layout', 'Layout'], ['advanced', 'Advanced']]
+    ui.tabsEl = h('div', { class: 'tabs', role: 'tablist' }, [['theme', 'Themes'], ['custom', 'Custom theme'], ['wip', '(WIP)']]
       .map(([id, label]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; renderTab(); } }, label)));
     ui.tabsEl.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      const tabs = [...ui.tabsEl.children], i = tabs.findIndex((b) => b.dataset.tab === ui.tab);
+      const tabs = [...ui.tabsEl.children], i = tabs.findIndex((b) => b.dataset.tab === mainTab());
       const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
       ui.tab = next.dataset.tab; renderTab(); next.focus();
     });
     ui.body = h('div', { class: 'body', role: 'tabpanel' });
     ui.status = h('div', { class: 'st', role: 'status' });
-    ui.saveBtn = h('button', { type: 'button', class: 'ok', title: 'Keep these changes', onclick: save }, '✔ Save');
-    ui.revertBtn = h('button', { type: 'button', class: 'no', title: 'Throw away unsaved changes', onclick: revert }, '✖ Revert');
+    ui.saveBtn = h('button', { type: 'button', class: 'ok', title: 'Keep these changes', onclick: save }, '✔ Save changes');
+    ui.revertBtn = h('button', { type: 'button', class: 'no', title: 'Throw away unsaved changes', onclick: revert }, '✖ Discard');
     ui.cmpBtn = h('button', { type: 'button', class: 'cmp', title: 'Show the site without your theme (click again to switch back)', 'aria-pressed': 'false',
-      onclick: () => { comparing = !comparing; applyTheme(); updateChrome(); } }, '👁 Compare');
+      onclick: () => { comparing = !comparing; applyTheme(); updateChrome(); } }, '👁 Preview original');
     ui.foot = h('div', { class: 'ft' }, ui.status, ui.cmpBtn, ui.revertBtn, ui.saveBtn);
     ui.fileInput = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
     ui.fileInput.addEventListener('change', async () => {
@@ -2589,6 +2731,493 @@ a { color: ${draft.link} !important; }`;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
+  // 11. Edit mode: click anything on the page, or pick it in the Explorer, and restyle it
+  const KEY_EDITS = 'dcts_page_edits_v1';
+  const EDIT_PROPS = [['background-color', 'Background', 'color'], ['color', 'Text colour', 'color'], ['border-color', 'Border', 'color'],
+    ['font-size', 'Text size', 8, 48], ['width', 'Width', 20, 2000], ['height', 'Height', 20, 2000], ['padding', 'Inner spacing', 0, 60], ['border-radius', 'Corners', 0, 60]];
+  // edits belong to the theme they were made on: { themes: { name: { scope: { selector: props } } } }
+  const readEdits = () => {
+    const stored = readJSON(KEY_EDITS, {});
+    if (stored.themes) return stored;
+    const moved = { themes: Object.keys(stored).length ? { [activeName]: stored } : {} }; // from 1.8 / 1.9
+    GM_setValue(KEY_EDITS, JSON.stringify(moved));
+    return moved;
+  };
+  let edits = readEdits();
+  const themeEdits = () => edits.themes[activeName] || {};
+  function carryEdits(from, to, keepOld) {
+    edits = readEdits();
+    if (edits.themes[from]) edits.themes[to] = clone(edits.themes[from]); else delete edits.themes[to];
+    if (!keepOld) delete edits.themes[from];
+    GM_setValue(KEY_EDITS, JSON.stringify(edits));
+  }
+  let ed = null; // open editor state
+  const pageKey = () => '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
+  function editCSS(all) {
+    const out = [];
+    const POSITIONS = ['relative', 'absolute', 'fixed', 'sticky'];
+    for (const scope of ['*', pageKey()]) {
+      for (const [sel, props] of Object.entries(all[scope] || {})) {
+        if (/[{}<;]/.test(sel)) continue;
+        const d = [], hov = [], inner = [];
+        const col = (v) => cleanColor(v);
+        let sized = false;
+        if (props.opacity != null) d.push(`opacity: ${cssNum(props.opacity, 0, 100, 100) / 100}`);
+        for (const [name, , type, max] of EDIT_PROPS) {
+          if (props[name] == null) continue;
+          if (type === 'color') {
+            const c = col(props[name]); if (!c) continue;
+            d.push(`${name}: ${c}`);
+            if (name === 'background-color') { d.push('background-image: none'); inner.push('background-color: transparent', 'background-image: none'); }
+            if (name === 'color') inner.push(`color: ${c}`);
+          } else {
+            const px = `${name}: ${cssNum(props[name], type, max, type)}px`;
+            d.push(px);
+            if (name === 'font-size') inner.push(px);
+            if (name === 'width') { d.push('max-width: none', 'min-width: 0'); sized = true; }
+            if (name === 'height') { d.push('max-height: none', 'min-height: 0'); sized = true; }
+          }
+        }
+        if (sized) d.push('box-sizing: border-box'); // matches the drag preview
+        if (props.x != null || props.y != null) d.push(`translate: ${cssNum(props.x, -4000, 4000, 0)}px ${cssNum(props.y, -20000, 20000, 0)}px`);
+        const pos = POSITIONS.includes(props.layerPosition) ? props.layerPosition : 'relative';
+        if (props.z != null) {
+          const z = cssNum(props.z, -2147483648, 2147483647, 0);
+          if (props.layerMode === 'page') {
+            d.push('position: fixed', `left: ${cssNum(props.layerLeft, -10000, 10000, 0)}px`, `top: ${cssNum(props.layerTop, -10000, 10000, 0)}px`, `z-index: ${z}`);
+          } else d.push(`position: ${pos}`, `z-index: ${z}`);
+        } else if (props.x != null || props.y != null) d.push(`position: ${pos}`, 'z-index: 1000');
+        if (props.block) d.push('display: inline-block'); // plain text and links can't be resized or moved otherwise
+        if (props.hide) d.push('display: none'); // last, so it always wins
+        if (props.still) { // no highlight on hover: hold the colours it had
+          const s = props.still;
+          for (const [name, v] of [['background-color', props['background-color'] || s.bg], ['color', props.color || s.fg], ['border-color', props['border-color'] || s.bd]]) if (col(v)) hov.push(`${name}: ${v}`);
+          hov.push('filter: none', 'box-shadow: none', 'transform: none', 'text-decoration: none');
+        } else {
+          if (col(props.hoverBg)) hov.push(`background-color: ${props.hoverBg}`, 'background-image: none', 'filter: none');
+          if (col(props.hoverText)) hov.push(`color: ${props.hoverText}`);
+        }
+        const root = `html:not(#dcts-e):not(#dcts-f) ${sel}`;
+        if (d.length) out.push(`${root} { ${imp(d)}; }`);
+        // buttons, links and rows have inner layers that would otherwise paint over the new colour
+        const kids = ':not(.iconify):not(img):not(svg):not(svg *):not(.torrent-meta-badge)';
+        if (props.fill && inner.length) out.push(`${root} ${kids} { ${imp(inner)}; }`);
+        if (hov.length) out.push(`${root}:hover { ${imp(hov)}; }`);
+        if (hov.length && props.fill) out.push(`${root}:hover ${kids} { ${imp(['background-color: transparent', ...hov.filter((x) => x.startsWith('color'))])}; }`);
+      }
+    }
+    return out.join('\n');
+  }
+  function applyEdits() {
+    let tag = document.getElementById('dcts-edit-style');
+    if (!tag) { tag = document.createElement('style'); tag.id = 'dcts-edit-style'; document.documentElement.appendChild(tag); }
+    const css = editCSS(ed ? ed.draft : enabled && !comparing ? themeEdits() : {});
+    if (tag.textContent !== css) tag.textContent = css;
+  }
+
+  const goodClasses = (el) => [...el.classList].filter((c) => /^[a-z][\w-]*$/i.test(c) && !/^(router-|active$|is-|has-)/.test(c)).slice(0, 3);
+  function onePath(el) {
+    const parts = [];
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      if (n.id && /^[a-z][\w-]*$/i.test(n.id)) return ['#' + n.id, ...parts].join(' > ');
+      const named = likeSel(n);
+      if (named && document.querySelectorAll(named).length === 1) return [named, ...parts].join(' > ');
+      const same = [...n.parentElement.children].filter((s) => s.tagName === n.tagName);
+      parts.unshift(n.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ''));
+    }
+    return ['body', ...parts].join(' > ');
+  }
+  const likeSel = (el) => (goodClasses(el).length ? el.tagName.toLowerCase() + goodClasses(el).map((c) => '.' + c).join('') : null);
+  const target = () => {
+    const like = ed.all && likeSel(ed.el);
+    return like ? ['*', like] : [ed.everywhere ? '*' : pageKey(), onePath(ed.el)];
+  };
+  const TAG_NAMES = { a: 'Link', button: 'Button', img: 'Image', table: 'Table', tr: 'Row', td: 'Cell', th: 'Column title', thead: 'Table header', tbody: 'Table rows', ul: 'List', ol: 'List', li: 'List item', nav: 'Menu', header: 'Header', footer: 'Footer', input: 'Text box', p: 'Paragraph', span: 'Text', h1: 'Title', h2: 'Title', h3: 'Title', h4: 'Title' };
+  function friendly(el) {
+    const area = SECTIONS.find((s) => s.box.length && s.id !== 'buttons' && el.matches(s.box.join(',')));
+    const head = el.querySelector(':scope > .panel-heading, :scope > header, :scope > h1, :scope > h2, :scope > h3, :scope > h4');
+    let text = (head || el.querySelector('.panel-heading, h1, h2, h3, h4') || (el.children.length && !el.matches('a, button') ? { textContent: '' } : el)).textContent.replace(/\s+/g, ' ').trim();
+    if (text.length > 24) text = text.slice(0, 23) + '…';
+    const kind = TAG_NAMES[el.tagName.toLowerCase()] || (area ? area.label.split(' (')[0] : 'Box');
+    return text ? `${kind}: ${text}` : kind;
+  }
+  const kidsOf = (el) => [...el.children].filter((k) => !/^(SCRIPT|STYLE|SVG|BR|TEMPLATE|NOSCRIPT)$/i.test(k.tagName) && !k.id.startsWith('dcts-'));
+  const unwrap = (el) => { while (!ed.everything && kidsOf(el).length === 1 && el.tagName === 'DIV') el = kidsOf(el)[0]; return el; };
+
+  // Dragging previews with inline styles (smooth), then saves the result as a normal edit.
+  function startDrag(e, sx, sy) {
+    const el = ed.el;
+    if (!el) return;
+    e.preventDefault(); e.stopPropagation();
+    const grip = e.currentTarget, now = propsNow(), r = el.getBoundingClientRect();
+    const x0 = now.x || 0, y0 = now.y || 0, px = e.clientX, py = e.clientY;
+    const before = el.getAttribute('style');
+    const cs = getComputedStyle(el);
+    const block = cs.display === 'inline';
+    const nativePos = now.layerPosition || (cs.position === 'static' ? 'relative' : cs.position); // read before touching the element
+    const page = now.z != null && now.layerMode === 'page';
+    const resizing = !!(sx || sy);
+    const set = (k, v) => el.style.setProperty(k, v, 'important');
+    let result = null, latest = null, frame = 0;
+    const snap = (n) => Math.round(n / ed.grid.size) * ed.grid.size;
+    const guides = { v: ed.root.querySelector('.guide-v'), h: ed.root.querySelector('.guide-h') };
+    const hideGuides = () => { guides.v.style.display = 'none'; guides.h.style.display = 'none'; };
+    editDragging = true;
+    // everything that does not change while dragging is set once, so each frame only touches translate (and size)
+    if (block) set('display', 'inline-block');
+    if (resizing) { set('box-sizing', 'border-box'); set('max-width', 'none'); set('min-width', '0'); set('min-height', '0'); }
+    if (page) { set('position', 'fixed'); set('left', (now.layerLeft || 0) + 'px'); set('top', (now.layerTop || 0) + 'px'); }
+    else set('position', nativePos);
+    set('z-index', String(now.z != null ? now.z : 1000));
+    grip.setPointerCapture(e.pointerId);
+    const paint = () => {
+      frame = 0;
+      if (!latest) return;
+      hideGuides();
+      const dx = latest.x - px, dy = latest.y - py;
+      let w = r.width, ht = r.height;
+      if (!resizing) result = { x: Math.round(x0 + dx), y: Math.round(y0 + dy) };
+      else {
+        w = Math.round(clamp(r.width + dx * sx, 20, 2000)); ht = Math.round(clamp(r.height + dy * sy, 20, 2000));
+        result = { width: w, height: ht };
+        if (sx < 0) result.x = Math.round(x0 + r.width - w); // keep the opposite edge where it was
+        if (sy < 0) result.y = Math.round(y0 + r.height - ht);
+        if (ed.grid.snap) {
+          w = Math.max(20, snap(w)); ht = Math.max(20, snap(ht));
+          result.width = w; result.height = ht;
+          if (sx < 0) result.x = Math.round(x0 + r.width - w);
+          if (sy < 0) result.y = Math.round(y0 + r.height - ht);
+        }
+        set('width', w + 'px'); set('height', ht + 'px');
+      }
+      let tx = result.x != null ? result.x : x0, ty = result.y != null ? result.y : y0;
+      let left = r.left - x0 + tx, top = r.top - y0 + ty;
+      if (ed.grid.snap && !resizing) {
+        left = snap(left); top = snap(top);
+        tx = left - r.left + x0; ty = top - r.top + y0;
+      }
+      if (ed.grid.guides && (ed.el.parentElement || document.body)) {
+        const parent = ed.el.parentElement || document.body;
+        const candidates = [...parent.children].filter((c) => c !== ed.el && c !== ed.host);
+        const threshold = 6;
+        let xDiff = threshold + 1, yDiff = threshold + 1;
+        let guideX = null, guideY = null;
+        for (const c of candidates) {
+          const cr = c.getBoundingClientRect();
+          if (!cr.width && !cr.height) continue;
+          for (const a of [left, left + w / 2, left + w]) {
+            for (const b of [cr.left, cr.left + cr.width / 2, cr.left + cr.width]) {
+              const d = b - a;
+              if (Math.abs(d) < Math.abs(xDiff) && Math.abs(d) <= threshold) { xDiff = d; guideX = b; }
+            }
+          }
+          for (const a of [top, top + ht / 2, top + ht]) {
+            for (const b of [cr.top, cr.top + cr.height / 2, cr.top + cr.height]) {
+              const d = b - a;
+              if (Math.abs(d) < Math.abs(yDiff) && Math.abs(d) <= threshold) { yDiff = d; guideY = b; }
+            }
+          }
+        }
+        if (guideX != null) {
+          tx += xDiff; left += xDiff;
+          guides.v.style.cssText = `display:block;left:${guideX}px;top:0px;height:100vh`;
+        }
+        if (guideY != null) {
+          ty += yDiff; top += yDiff;
+          guides.h.style.cssText = `display:block;top:${guideY}px;left:0px;width:100vw`;
+        }
+      }
+      set('translate', `${tx}px ${ty}px`);
+      // move the outline from the numbers we already know instead of measuring the page again
+      Object.assign(ed.hl.style, { display: 'block', left: left + 'px', top: top + 'px', width: w + 'px', height: ht + 'px' });
+    };
+    const move = (ev) => { latest = { x: ev.clientX, y: ev.clientY }; if (!frame) frame = requestAnimationFrame(paint); };
+    const up = () => {
+      grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+      if (frame) { cancelAnimationFrame(frame); paint(); }
+      hideGuides();
+      if (before == null) el.removeAttribute('style'); else el.setAttribute('style', before);
+      setTimeout(() => { editDragging = false; }, 0); // after the observer has seen the restore
+      if (!result) return;
+      change(() => {
+        const [scope, sel] = target();
+        const rules = ed.draft[scope] || (ed.draft[scope] = {});
+        const p = rules[sel] = Object.assign(rules[sel] || {}, result, block ? { block: true } : {}, el.matches(CONTROLS) ? { fill: true } : {});
+        if (!page && p.layerPosition == null) p.layerPosition = nativePos;
+      });
+    };
+    grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+  }
+  function putBack() {
+    change(() => {
+      const [scope, sel] = target(), props = (ed.draft[scope] || {})[sel];
+      if (!props) return;
+      ['x', 'y', 'width', 'height', 'block'].forEach((k) => delete props[k]);
+      if (props.z == null) delete props.layerPosition;
+      if (Object.keys(props).every((k) => k === 'fill')) delete ed.draft[scope][sel];
+    });
+  }
+  function outline(el) {
+    ed.hl.classList.toggle('picked', !!el && el === ed.el);
+    const r = el && el.getBoundingClientRect();
+    Object.assign(ed.hl.style, r && r.width ? { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' } : { display: 'none' });
+  }
+  function change(fn) {
+    ed.undo.push(JSON.stringify(ed.draft));
+    fn(); ed.dirty = true; applyEdits(); drawEditor(); outline(ed.el);
+  }
+  function setProp(name, value) {
+    change(() => {
+      const [scope, sel] = target();
+      const rules = ed.draft[scope] || (ed.draft[scope] = {});
+      const props = rules[sel] || (rules[sel] = {});
+      if (value == null) delete props[name]; else props[name] = value;
+      if (ed.el.matches(CONTROLS)) props.fill = true;
+      if (Object.keys(props).every((k) => ['fill', 'block', 'layerPosition'].includes(k))) delete rules[sel];
+    });
+  }
+  const CONTROLS = 'a, button, [role="button"], tr, td, th, .torrent-meta-badge, .label';
+  const hexNow = (el, name) => { const c = parseCSSColor(getComputedStyle(el).getPropertyValue(name)); return c && c.a > 0.02 ? toHex([c.r, c.g, c.b]) : ''; };
+  const propsNow = () => { const [scope, sel] = target(); return (ed.draft[scope] || {})[sel] || {}; };
+  const OWN_HOSTS = '#dcts-host, #dcts-edit, #dcts-profile-music, #dcts-konami, #dcts-konami-invaders';
+  function select(el) {
+    ed.el = el;
+    const path = onePath(el), like = likeSel(el);
+    ed.all = !!like && !!(ed.draft['*'] || {})[like] && !(ed.draft[pageKey()] || {})[path];
+    ed.everywhere = !!(ed.draft['*'] || {})[path] || (!(ed.draft[pageKey()] || {})[path] && !path.includes(':nth-of-type'));
+    if (!ed.everything && el.tagName === 'DIV' && kidsOf(el).length === 1) { ed.everything = true; ed.everythingBox.checked = true; } // otherwise it's hidden from the list
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) ed.open.add(p);
+    drawEditor(); outline(el);
+    const row = ed.root.querySelector('[aria-selected="true"]');
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  }
+  const hiddenByYou = () => ['*', pageKey()].flatMap((s) => Object.entries(ed.draft[s] || {}).filter(([, p]) => p.hide).map(([sel]) => sel)).join(',') || 'dcts-none';
+  const isHiddenByYou = (el) => { try { return el.matches(hiddenByYou()); } catch (_) { return false; } };
+  function treeRows(el, depth, out) {
+    for (let kid of kidsOf(el)) {
+      kid = unwrap(kid);
+      // leave out things the site keeps hidden, so only what you can see is listed
+      const gone = getComputedStyle(kid).display === 'none';
+      if (!ed.everything && gone && !isHiddenByYou(kid)) continue;
+      const kids = kidsOf(kid);
+      const open = ed.open.has(kid); // no forced-open, so selected branches can be collapsed
+      out.push(h('div', { class: 'row', 'aria-selected': String(kid === ed.el), style: `padding-left:${depth * 12 + 4}px`,
+        onmouseenter: () => outline(kid), onmouseleave: () => outline(ed.el), onclick: () => select(kid) },
+      h('span', { class: 'arrow', onclick: (e) => { e.stopPropagation(); if (open) ed.open.delete(kid); else ed.open.add(kid); drawEditor(); } }, kids.length ? (open ? '▾' : '▸') : ''),
+      h('span', { class: 'name' }, friendly(kid)),
+      gone ? h('span', {}, '🚫') : null));
+      if (open && depth < 30) treeRows(kid, depth + 1, out);
+    }
+    return out;
+  }
+  function setEverywhere(on) {
+    change(() => {
+      const [from, sel] = target();
+      ed.everywhere = on;
+      const [to] = target(), props = (ed.draft[from] || {})[sel];
+      if (props && to !== from) { (ed.draft[to] || (ed.draft[to] = {}))[sel] = props; delete ed.draft[from][sel]; }
+    });
+  }
+  function propPanel() {
+    if (!ed.el) return h('p', {}, 'Click something on the page or in the list.');
+    const now = propsNow(), cs = getComputedStyle(ed.el), like = likeSel(ed.el);
+    const check = (label, on, fn) => { const c = h('input', { type: 'checkbox', checked: on }); c.addEventListener('change', () => fn(c.checked)); return h('label', {}, c, label); };
+    const reset = (key) => (now[key] != null ? h('button', { title: 'Reset', onclick: () => setProp(key, null) }, '↺') : null);
+    const setLayer = (value) => {
+      change(() => {
+        const [scope, sel] = target();
+        const rules = ed.draft[scope] || (ed.draft[scope] = {});
+        const props = rules[sel] || (rules[sel] = {});
+        if (value == null) { ['z', 'layerMode', 'layerLeft', 'layerTop'].forEach((k) => delete props[k]); return; }
+        props.z = cssNum(value, -2147483648, 2147483647, 0);
+        if (props.layerPosition == null) { const pos = getComputedStyle(ed.el).position; props.layerPosition = pos === 'static' ? 'relative' : pos; }
+      });
+    };
+    const setPageOverlay = (on) => {
+      change(() => {
+        const [scope, sel] = target();
+        const rules = ed.draft[scope] || (ed.draft[scope] = {});
+        const props = rules[sel] || (rules[sel] = {});
+        if (!on) { delete props.layerMode; delete props.layerLeft; delete props.layerTop; return; }
+        const r = ed.el.getBoundingClientRect();
+        props.layerMode = 'page';
+        props.layerLeft = Math.round(r.left - (props.x || 0)); // the translate is applied on top of left/top
+        props.layerTop = Math.round(r.top - (props.y || 0));
+        props.z = props.z != null ? props.z : 2147483646;
+      });
+    };
+    const colour = (label, key, from) => {
+      const input = h('input', { type: 'color', value: now[key] || hexNow(ed.el, from) || '#000000' });
+      input.addEventListener('change', () => setProp(key, input.value)); // on release, so no lag
+      return h('label', {}, h('span', {}, label), input, reset(key));
+    };
+    const size = ([name, label, type, max]) => {
+      const input = h('input', { type: 'number', min: type, max, value: now[name] != null ? now[name] : Math.round(parseFloat(cs.getPropertyValue(name)) || type) });
+      input.addEventListener('change', () => setProp(name, cssNum(input.value, type, max, type)));
+      return h('label', {}, h('span', {}, label), input, reset(name));
+    };
+    const group = (title, ...kids) => h('details', { open: !ed.closed.has(title), ontoggle: (e) => { if (e.target.open) ed.closed.delete(title); else ed.closed.add(title); } }, h('summary', {}, title), ...kids);
+    return h('div', {}, h('b', {}, friendly(ed.el)),
+      like ? check(`Change all like this (${document.querySelectorAll(like).length})`, ed.all, (v) => { ed.all = v; drawEditor(); }) : null,
+      ed.all && like ? null : check('On every page', ed.everywhere, setEverywhere),
+      h('p', {}, 'Drag the ✥ to move it, or a corner dot to resize.'),
+      ['x', 'y', 'width', 'height'].some((k) => now[k] != null) ? h('button', { onclick: putBack }, 'Put position and size back') : null,
+      check('Hide it', !!now.hide, (v) => setProp('hide', v || null)),
+      group('Transparency',
+        h('label', {}, h('span', {}, 'Opacity'), h('input', {
+          type: 'range', min: 0, max: 100, step: 1,
+          value: now.opacity != null ? now.opacity : 100,
+          onchange: (e) => setProp('opacity', cssNum(e.target.value, 0, 100, 100))
+        }), h('span', {}, `${now.opacity != null ? now.opacity : 100}%`)),
+        h('button', { onclick: () => setProp('opacity', null) }, 'Reset opacity')),
+      group('Colours', colour('Background', 'background-color', 'background-color'), colour('Text', 'color', 'color'), colour('Border', 'border-color', 'border-top-color')),
+      group('When the mouse is over it',
+        check('No highlight at all', !!now.still, (v) => setProp('still', v ? { bg: hexNow(ed.el, 'background-color'), fg: hexNow(ed.el, 'color'), bd: hexNow(ed.el, 'border-top-color') } : null)),
+        now.still ? null : [colour('Background', 'hoverBg', 'background-color'), colour('Text', 'hoverText', 'color')]),
+      group('Size', EDIT_PROPS.filter((p) => p[2] !== 'color').map(size)),
+      group('Layer',
+        h('label', {}, h('span', {}, 'Z-index'), h('input', {
+          type: 'number', min: -2147483648, max: 2147483647,
+          value: now.z != null ? now.z : Math.round(parseFloat(cs.getPropertyValue('z-index')) || 0),
+          onchange: (e) => setLayer(cssNum(e.target.value, -2147483648, 2147483647, 0))
+        }), now.z != null ? h('button', { title: 'Reset', onclick: () => setLayer(null) }, '↺') : null),
+        h('div', { class: 'layer-actions' },
+          h('button', { onclick: () => setLayer(2147483646) }, 'Bring to front'),
+          h('button', { onclick: () => setLayer(-2147483648) }, 'Send to back')),
+        h('div', { class: 'layer-actions' },
+          h('button', { onclick: () => setPageOverlay(now.layerMode !== 'page') }, now.layerMode === 'page' ? 'Use normal stacking' : 'Lift above page'))));
+  }
+  function drawEditor() {
+    const tree = ed.root.querySelector('.tree'), top = tree.scrollTop;
+    tree.replaceChildren(...treeRows(document.body, 0, []));
+    tree.scrollTop = top;
+    ed.root.querySelector('.props').replaceChildren(propPanel());
+    ed.root.querySelector('.undo').disabled = !ed.undo.length;
+  }
+  function closeEditor(save, switching) {
+    if (!save && ed.dirty && !window.confirm('Leave Edit mode and lose unsaved changes?')) return;
+    const { theme, draft: mine, dirty: changed, host, onClick, follow, stop, stopEvents } = ed;
+    document.removeEventListener('click', onClick, true);
+    stopEvents.forEach((t) => document.removeEventListener(t, stop, true));
+    document.removeEventListener('scroll', follow, true);
+    window.removeEventListener('resize', follow);
+    host.remove(); ed = null;
+    let made = null;
+    if (save && changed) {
+      let name = theme;
+      if (theme === LOCKED || isBuiltinName(theme)) {
+        name = made = uniqueIn(presets, theme === LOCKED ? 'My theme' : presetBaseName(theme) + ' (mine)');
+        const base = clone(presets[theme]);
+        commit((p) => { p[name] = normalize(base); });
+      }
+      edits = readEdits();
+      // drop empty rules so they are not saved
+      for (const scope of Object.keys(mine)) {
+        for (const s of Object.keys(mine[scope])) if (!Object.keys(mine[scope][s]).length) delete mine[scope][s];
+        if (!Object.keys(mine[scope]).length) delete mine[scope];
+      }
+      if (Object.keys(mine).length) edits.themes[name] = mine; else delete edits.themes[name];
+      if (made) delete edits.themes[theme]; // the ready-made one stays clean
+      GM_setValue(KEY_EDITS, JSON.stringify(edits));
+    }
+    if (made && !switching) {
+      activeName = made; GM_setValue(KEY_ACTIVE, made);
+      loadDraft(); applyTheme(); ui.tab = 'theme'; renderAll(); setOpen(true);
+      toast('Saved as a new theme: “' + made + '”');
+    }
+    applyEdits();
+  }
+  function openEditor() {
+    if (ed) return;
+    setOpen(false);
+    const host = h('div', { id: 'dcts-edit' }), root = host.attachShadow({ mode: 'open' }), hl = h('div', { class: 'hl' });
+    ed = { host, root, hl, el: null, all: false, everything: false, open: new Set(), closed: new Set(['Size']), undo: [], dirty: false, theme: activeName, draft: clone(themeEdits()),
+      grid: { enabled: false, snap: false, guides: true, size: 8 } };
+    const everything = h('input', { type: 'checkbox' });
+    everything.addEventListener('change', () => { ed.everything = everything.checked; drawEditor(); });
+    ed.everythingBox = everything;
+    const gridEnabled = h('input', { type: 'checkbox' });
+    const snapGrid = h('input', { type: 'checkbox' });
+    const alignmentGuides = h('input', { type: 'checkbox', checked: true });
+    const gridSize = h('input', { type: 'number', min: 2, max: 200, value: 8 });
+    const gridOverlay = h('div', { class: 'grid-overlay' });
+    ed.gridOverlay = gridOverlay;
+    gridEnabled.addEventListener('change', () => { ed.grid.enabled = gridEnabled.checked; gridOverlay.classList.toggle('enabled', ed.grid.enabled); });
+    snapGrid.addEventListener('change', () => { ed.grid.snap = snapGrid.checked; });
+    alignmentGuides.addEventListener('change', () => { ed.grid.guides = alignmentGuides.checked; });
+    gridSize.addEventListener('change', () => {
+      ed.grid.size = cssNum(gridSize.value, 2, 200, 8);
+      gridSize.value = ed.grid.size;
+      gridOverlay.style.setProperty('--grid-size', ed.grid.size + 'px');
+    });
+    gridOverlay.style.setProperty('--grid-size', ed.grid.size + 'px');
+    const side = h('div', { class: 'side' });
+    side.append(h('div', { class: 'bar' }, h('b', {}, 'Explorer'),
+      h('button', { title: 'Move to other side', onclick: () => side.classList.toggle('left') }, '⇄'),
+      h('button', { onclick: () => closeEditor(false) }, '✕')),
+    h('label', {}, everything, 'Show everything'),
+    h('details', { open: true }, h('summary', {}, 'Grid & alignment'),
+      h('label', {}, gridEnabled, 'Show grid'), h('label', {}, snapGrid, 'Snap dragging to grid'),
+      h('label', {}, alignmentGuides, 'Show alignment guides'), h('label', {}, h('span', {}, 'Grid size'), gridSize)),
+    h('div', { class: 'tree' }), h('div', { class: 'props' }),
+    h('div', { class: 'bar' },
+      h('button', { class: 'undo', onclick: () => { ed.draft = JSON.parse(ed.undo.pop()); ed.dirty = true; applyEdits(); drawEditor(); outline(ed.el); } }, '↶ Undo'),
+      h('button', { onclick: () => { if (window.confirm('Remove all edits for this page and all “like this” edits?')) change(() => { delete ed.draft['*']; delete ed.draft[pageKey()]; }); } }, 'Reset page'),
+      h('button', { class: 'save', onclick: () => closeEditor(true) }, 'Save & exit')));
+    root.append(h('style', {}, `
+      .side { position: fixed; top: 0; right: 0; bottom: 0; width: 290px; max-width: 80vw; display: flex; flex-direction: column; gap: 6px; padding: 8px; box-sizing: border-box;
+        background: #1e1f24; color: #e8e8ee; font: 12px/1.4 system-ui, sans-serif; z-index: 2147483647; box-shadow: 0 0 18px #0009; }
+      .side.left { right: auto; left: 0; }
+      .bar { display: flex; gap: 6px; align-items: center; } .bar b { flex: 1; font-size: 14px; }
+      .tree { flex: 1; overflow: auto; background: #15161a; border-radius: 5px; min-height: 100px; }
+      .row { display: flex; gap: 4px; padding: 2px 4px; cursor: pointer; white-space: nowrap; } .row:hover { background: #2d3040; }
+      .row[aria-selected="true"] { background: #2457c5; } .arrow { width: 12px; flex: none; } .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+      .props { max-height: 45%; overflow: auto; } label { display: flex; gap: 6px; align-items: center; margin-top: 5px; } label span { flex: 1; }
+      details { margin: 2px 0; } details > label { margin-left: 6px; } details input[type=number] { width: 58px; }
+      .layer-actions { display: flex; gap: 5px; margin-top: 6px; } .layer-actions button { flex: 1; }
+      input[type=range] { min-width: 100px; }
+      input[type=number] { width: 70px; background: #15161a; color: inherit; border: 1px solid #555; border-radius: 4px; }
+      button { background: #353844; color: #fff; border: 0; border-radius: 4px; padding: 5px 9px; cursor: pointer; } button:disabled { opacity: .4; }
+      .save { background: #23864f; margin-left: auto; }
+      summary { cursor: pointer; margin-top: 8px; font-weight: 600; }
+      .grip { position: absolute; display: none; width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; background: #fff; border: 3px solid #3d8bff; pointer-events: auto; touch-action: none; }
+      .picked .grip { display: block; }
+      .grip.mid { left: calc(50% - 14px); top: calc(50% - 14px); width: 28px; height: 28px; border-width: 2px; color: #1c4fb0; font: 17px/22px system-ui; text-align: center; cursor: move; }
+      .grid-overlay { --grid-size: 8px; position: fixed; inset: 0; pointer-events: none; display: none; z-index: 2147483645;
+        background-image: linear-gradient(to right, #ffffff22 1px, transparent 1px), linear-gradient(to bottom, #ffffff22 1px, transparent 1px);
+        background-size: var(--grid-size) var(--grid-size); }
+      .grid-overlay.enabled { display: block; }
+      .guide-v, .guide-h { position: fixed; pointer-events: none; display: none; z-index: 2147483646; background: #ff4dca; box-shadow: 0 0 0 1px #0008; }
+      .guide-v { width: 1px; } .guide-h { height: 1px; }
+      .hl { position: fixed; pointer-events: none; display: none; border: 2px dashed #3d8bff; z-index: 2147483646; }`),
+      gridOverlay, h('div', { class: 'guide-v' }), h('div', { class: 'guide-h' }), hl, side);
+    for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      hl.append(h('div', { class: 'grip', style: `${sx < 0 ? 'left' : 'right'}:-8px;${sy < 0 ? 'top' : 'bottom'}:-8px;cursor:${sx === sy ? 'nwse' : 'nesw'}-resize`, onpointerdown: (e) => startDrag(e, sx, sy) }));
+    }
+    hl.append(h('div', { class: 'grip mid', title: 'Drag to move', onpointerdown: (e) => startDrag(e, 0, 0) }, '✥'));
+    ed.follow = () => outline(ed.el);
+    document.addEventListener('scroll', ed.follow, true);
+    window.addEventListener('resize', ed.follow);
+    document.documentElement.appendChild(host);
+    // Ignore the editor itself and other script widgets (the dc.theme gear, music box, …) so they can't be picked.
+    const clickable = (e) => e.target instanceof Element && e.target !== host && e.target !== document.body
+      && e.target !== document.documentElement && !e.target.closest(OWN_HOSTS);
+    ed.onClick = (e) => {
+      if (!clickable(e)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const hit = e.target.closest('svg') ? e.target.closest('svg').parentElement : e.target;
+      select(hit.closest('a, button, [role="button"]') || hit);
+    };
+    ed.stop = (e) => { if (clickable(e)) { e.preventDefault(); e.stopImmediatePropagation(); } };
+    ed.stopEvents = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'auxclick', 'dblclick', 'submit'];
+    ed.stopEvents.forEach((t) => document.addEventListener(t, ed.stop, true));
+    document.addEventListener('click', ed.onClick, true);
+    drawEditor();
+  }
+  document.addEventListener('keydown', (e) => { if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); if (ed) closeEditor(false); else openEditor(); } });
+  applyEdits();
+  setInterval(applyEdits, 500); // the site changes page without reloading
+
   // 10. Sync between tabs
   if (typeof GM_addValueChangeListener === 'function') {
     const resync = (n, o, v, remote) => {
@@ -2606,8 +3235,10 @@ a { color: ${draft.link} !important; }`;
       enabled = GM_getValue(KEY_ENABLED, true) !== false;
       christmasVisible = GM_getValue(KEY_CHRISTMAS, true) !== false;
       loadDraft(); applyTheme();
+      if (!ed) { edits = readEdits(); applyEdits(); } // a theme switched in another tab brings its page edits along
       if (ui.win) renderAll();
     };
     [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS].forEach((k) => GM_addValueChangeListener(k, resync));
+    GM_addValueChangeListener(KEY_EDITS, (n, o, v, remote) => { if (remote && !ed) { edits = readEdits(); applyEdits(); } });
   }
 })();
