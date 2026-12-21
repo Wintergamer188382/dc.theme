@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         dc.theme
 // @namespace    digitalcore-theme-studio
-// @version      1.5
-// @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export, and DL_Checker
+// @version      1.4
+// @description  dc.theme for digitalcore.club: palettes, per-area styling, live preview, undo/redo, element picker, safe import/export
 // @updateURL    https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // @downloadURL  https://github.com/Wintergamer188382/dc.theme/raw/refs/heads/main/dctheme.user.js
 // @match        https://digitalcore.club/*
@@ -27,7 +27,6 @@
   const KEY_OLD_PROFILE_AUDIO = 'dcts_profile_audio_v1';
   const KEY_PROFILE_AUDIO_CLEANUP = 'dcts_profile_audio_cleanup_v1';
   const KEY_POS = 'dcts_window_pos_v1';
-  const KEY_SNATCH_IDS = 'dc_collected_ids';
   const STYLE_ID = 'dcts-live-style';
   const NAV_ENTRY_ID = 'dcts-nav-entry';
   const LOCKED = 'Default';                  // the untouched site: built in, never editable
@@ -1646,168 +1645,6 @@ a { color: ${draft.link} !important; }`;
   window.addEventListener('load', () => { keepLast(); setTimeout(() => scheduleScan(true), 400); }); // again after the app has hydrated
   window.addEventListener('popstate', () => { scheduleProfileMusicSync(); syncDoomEasterEgg(); });
 
-  // Snatch Checker (shares the DigitalCore ID format and storage used by the standalone manager)
-  const SNATCH_ID_REGEX = /(?:\/torrents?\/|[?&]id=)(\d+)/i;
-  const SNATCH_DOWNLOADED_ATTR = 'data-dc-snatch-downloaded';
-  const SNATCH_BADGE_ATTR = 'data-dc-snatch-badge';
-  let snatchMatchedCount = 0;
-
-  function snatchIsMySeedsPage() {
-    const host = window.location.hostname.toLowerCase();
-    const path = window.location.pathname.replace(/\/+$/, '') || '/';
-    return (host === 'digitalcore.club' || host.endsWith('.digitalcore.club')) && path === '/myseeds';
-  }
-
-  function snatchGetSavedSet() {
-    const raw = GM_getValue(KEY_SNATCH_IDS, '[]');
-    try {
-      return new Set(JSON.parse(raw));
-    } catch {
-      return new Set();
-    }
-  }
-
-  function snatchSaveSet(set) {
-    GM_setValue(KEY_SNATCH_IDS, JSON.stringify(Array.from(set)));
-  }
-
-  function snatchParseIdsFromText(text) {
-    return String(text).match(/\d+/g) || [];
-  }
-
-  function snatchExtractIdFromHref(href) {
-    const match = String(href || '').match(SNATCH_ID_REGEX);
-    return match && match[1] ? match[1] : null;
-  }
-
-  function snatchCollectPageIds() {
-    const ids = [];
-    for (const a of document.querySelectorAll('a[href]')) {
-      const id = snatchExtractIdFromHref(a.getAttribute('href'));
-      if (id) ids.push(id);
-    }
-    return ids;
-  }
-
-  function snatchContainerForAnchor(anchor) {
-    const row = anchor.closest('tr');
-    if (row) return row;
-
-    let current = anchor.parentElement;
-    for (let i = 0; current && i < 5; i++, current = current.parentElement) {
-      if (/(?:torrent[^a-z]*(?:card|row|item)|(?:card|row|item)[^a-z]*torrent|mobile-card)/i.test(current.className || '')) return current;
-    }
-
-    const card = anchor.closest('.dc-torrent-table-wrap, .torrent-mobile-card, [class*="torrent-card"], [class*="torrent-row"], [class*="torrent-item"]');
-    if (card) return card;
-    return anchor.closest('td, li, article') || anchor.parentElement || anchor;
-  }
-
-  function snatchEnsurePageStyle() {
-    if (document.getElementById('dcts-snatch-downloaded-style')) return;
-    const style = document.createElement('style');
-    style.id = 'dcts-snatch-downloaded-style';
-    style.textContent = `
-      [data-dc-snatch-downloaded]:not(tr) {
-        outline: 3px solid #00e676 !important;
-        outline-offset: -3px !important;
-        box-shadow: inset 0 0 18px rgba(0,230,118,.32), 0 0 0 1px #00e676 !important;
-        position: relative !important;
-      }
-      tr[data-dc-snatch-downloaded] {
-        box-shadow: inset 5px 0 0 #00e676, inset -5px 0 0 #00e676, inset 0 0 12px rgba(0,230,118,.20) !important;
-        background: rgba(0,230,118,.10) !important;
-      }
-      [data-dc-snatch-badge] { display: inline-flex !important; vertical-align: middle !important; margin: 0 0 0 7px !important; }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  }
-
-  function snatchClearHighlights() {
-    for (const el of document.querySelectorAll(`[${SNATCH_DOWNLOADED_ATTR}]`)) el.removeAttribute(SNATCH_DOWNLOADED_ATTR);
-    for (const badge of document.querySelectorAll(`[${SNATCH_BADGE_ATTR}]`)) badge.remove();
-  }
-
-  function snatchAddBadge(container, anchor) {
-    if (container.querySelector(`[${SNATCH_BADGE_ATTR}]`)) return;
-    const badge = document.createElement('span');
-    badge.setAttribute(SNATCH_BADGE_ATTR, '');
-    badge.textContent = 'DOWNLOADED';
-    Object.assign(badge.style, {
-      display: 'inline-flex',
-      alignItems: 'center',
-      padding: '2px 6px',
-      margin: '0 0 0 7px',
-      background: '#00a85a',
-      color: '#fff',
-      border: '0',
-      borderRadius: '4px',
-      fontSize: '9px',
-      lineHeight: '1.2',
-      fontWeight: '900',
-      letterSpacing: '.5px',
-      textAlign: 'center',
-      verticalAlign: 'middle',
-      boxShadow: '0 1px 5px rgba(0,0,0,.65)',
-      pointerEvents: 'none',
-      whiteSpace: 'nowrap'
-    });
-    if (getComputedStyle(anchor).display === 'block') anchor.style.setProperty('display', 'inline', 'important');
-    anchor.insertAdjacentElement('afterend', badge);
-  }
-
-  function snatchHighlightMatches(savedSet) {
-    snatchEnsurePageStyle();
-    snatchClearHighlights();
-    let matchedCount = 0;
-    for (const a of document.querySelectorAll('a[href]')) {
-      const id = snatchExtractIdFromHref(a.getAttribute('href'));
-      if (!id || !savedSet.has(id)) continue;
-      const container = snatchContainerForAnchor(a);
-      container.setAttribute(SNATCH_DOWNLOADED_ATTR, id);
-      snatchAddBadge(container, a);
-      matchedCount += 1;
-    }
-    snatchMatchedCount = matchedCount;
-    return matchedCount;
-  }
-
-  function snatchCollectFromDomIntoSet(set) {
-    if (!snatchIsMySeedsPage()) return 0;
-    const before = set.size;
-    for (const id of snatchCollectPageIds()) set.add(id);
-    return set.size - before;
-  }
-
-  function snatchUpdateUiStatus() {
-    if (!ui.root) return;
-    const set = snatchGetSavedSet();
-    const saved = ui.root.querySelector('#dc-snatch-saved-count');
-    if (saved) saved.textContent = String(set.size);
-  }
-
-  function snatchRunPass() {
-    const set = snatchGetSavedSet();
-    if (snatchIsMySeedsPage()) {
-      const added = snatchCollectFromDomIntoSet(set);
-      if (added > 0) snatchSaveSet(set);
-    }
-    snatchHighlightMatches(set);
-    snatchUpdateUiStatus();
-  }
-
-  function snatchDownloadTxt(lines, filename) {
-    const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-  }
-
   // 9. Studio UI
   const UI_CSS = `
     :host { all: initial; color-scheme: inherit; }
@@ -2364,59 +2201,6 @@ a { color: ${draft.link} !important; }`;
     return root;
   }
 
-  // Snatch Checker tab
-  function tabSnatchChecker() {
-    const root = h('div');
-    const set = snatchGetSavedSet();
-
-    root.append(h('h4', {}, 'DL_Checker'));
-    root.append(h('div', { class: 'lock' },
-      h('div', {}, 'Highlights matching torrent containers on the page. The highlight is independent of the active dc.theme theme.')));
-
-    root.append(h('h4', {}, 'Stats'));
-    root.append(h('div', { class: 'grid' },
-      h('div', {},
-        h('div', { class: 'hint' }, 'Saved IDs'),
-        h('b', { id: 'dc-snatch-saved-count', style: 'font-size:20px' }, String(set.size)))));
-
-    root.append(h('h4', {}, 'Collection'));
-    root.append(h('div', { class: 'hint' },
-      snatchIsMySeedsPage() ? 'Automatically collecting IDs on /myseeds.' : 'IDs are collected automatically when on /myseeds.'));
-
-    const importInput = h('input', { type: 'file', accept: '.txt,text/plain', style: 'display:none' });
-    importInput.addEventListener('change', async () => {
-      const file = importInput.files && importInput.files[0];
-      if (!file) return;
-      const incoming = snatchParseIdsFromText(await file.text());
-      const ids = snatchGetSavedSet();
-      const before = ids.size;
-      for (const id of incoming) ids.add(id);
-      snatchSaveSet(ids);
-      snatchRunPass();
-      toast(`Imported ${incoming.length} IDs (${ids.size - before} new, total: ${ids.size}).`);
-      importInput.value = '';
-    });
-
-    root.append(h('h4', {}, 'Manage IDs'));
-    root.append(h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'primary', onclick: () => importInput.click() }, 'Import .txt'),
-      h('button', { type: 'button', onclick: () => {
-        const ids = snatchGetSavedSet();
-        if (ids.size === 0) { toast('No saved IDs to export.'); return; }
-        snatchDownloadTxt(Array.from(ids), 'torrent_ids.txt');
-      } }, 'Export torrent_ids.txt'),
-      h('button', { type: 'button', class: 'danger', onclick: () => {
-        snatchSaveSet(new Set());
-        snatchRunPass();
-        toast('DL_Checker IDs cleared.');
-      } }, 'Clear')));
-    root.append(importInput);
-    root.append(h('div', { class: 'hint', style: 'margin-top:10px' },
-      'Matching uses the same DigitalCore torrent-ID logic as the standalone Torrent ID Manager.'));
-    snatchUpdateUiStatus();
-    return root;
-  }
-
   // Advanced tab
   function tabAdvanced() {
     const root = h('div');
@@ -2618,7 +2402,7 @@ a { color: ${draft.link} !important; }`;
     const top = keepScroll ? ui.body.scrollTop : 0;
     refreshers = [];
     ui.body.textContent = '';
-    ui.body.append(({ theme: tabTheme, sections: tabSections, layout: tabLayout, snatch: tabSnatchChecker, advanced: tabAdvanced })[ui.tab]());
+    ui.body.append(({ theme: tabTheme, sections: tabSections, layout: tabLayout, advanced: tabAdvanced })[ui.tab]());
     ui.body.scrollTop = top;
     [...ui.tabsEl.children].forEach((b) => { const on = b.dataset.tab === ui.tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
     updateChrome();
@@ -2740,7 +2524,7 @@ a { color: ${draft.link} !important; }`;
 
     ui.gear = h('button', { class: 'gear', type: 'button', title: 'dc.theme (Alt+Shift+T)', 'aria-label': 'Open dc.theme', 'aria-expanded': 'false', onclick: toggleWindow }, '⚙', h('span', { class: 'dot' }));
     ui.head = h('div');
-    ui.tabsEl = h('div', { class: 'tabs', role: 'tablist' }, [['theme', 'Theme'], ['sections', 'Areas'], ['layout', 'Layout'], ['snatch', 'DL_Checker'], ['advanced', 'Advanced']]
+    ui.tabsEl = h('div', { class: 'tabs', role: 'tablist' }, [['theme', 'Theme'], ['sections', 'Areas'], ['layout', 'Layout'], ['advanced', 'Advanced']]
       .map(([id, label]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, onclick: () => { ui.tab = id; renderTab(); } }, label)));
     ui.tabsEl.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -2794,23 +2578,6 @@ a { color: ${draft.link} !important; }`;
 
   function init() {
     buildUI();
-    snatchRunPass();
-    let snatchScanTimer = null;
-    const snatchObserver = new MutationObserver((mutations) => {
-      const pageChange = mutations.some((mutation) => {
-        const nodes = [...mutation.addedNodes, ...mutation.removedNodes];
-        const onlySnatchBadgeNodes = nodes.length > 0 && nodes.every((node) =>
-          node.nodeType === 1 && (
-            node.matches && node.matches(`[${SNATCH_BADGE_ATTR}]`) ||
-            node.querySelector && node.querySelector(`[${SNATCH_BADGE_ATTR}]`)
-          ));
-        return !onlySnatchBadgeNodes;
-      });
-      if (!pageChange) return;
-      clearTimeout(snatchScanTimer);
-      snatchScanTimer = setTimeout(snatchRunPass, 200);
-    });
-    if (document.body) snatchObserver.observe(document.body, { childList: true, subtree: true });
     document.addEventListener('keydown', (e) => {
       if (e.altKey && e.shiftKey && (e.key === 'T' || e.key === 't')) { e.preventDefault(); toggleWindow(); }
       else if (e.key === 'Escape' && !dialogs && !pickerActive && ui.win.classList.contains('open')) setOpen(false);
@@ -2826,11 +2593,6 @@ a { color: ${draft.link} !important; }`;
   if (typeof GM_addValueChangeListener === 'function') {
     const resync = (n, o, v, remote) => {
       if (!remote) return;
-      if (n === KEY_SNATCH_IDS) {
-        snatchRunPass();
-        if (ui.win) renderTab(true);
-        return;
-      }
       if (n === KEY_CHRISTMAS) {
         christmasVisible = GM_getValue(KEY_CHRISTMAS, true) !== false;
         applyTheme();
@@ -2846,6 +2608,6 @@ a { color: ${draft.link} !important; }`;
       loadDraft(); applyTheme();
       if (ui.win) renderAll();
     };
-    [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS, KEY_SNATCH_IDS].forEach((k) => GM_addValueChangeListener(k, resync));
+    [KEY_DATA, KEY_ACTIVE, KEY_ENABLED, KEY_CHRISTMAS].forEach((k) => GM_addValueChangeListener(k, resync));
   }
 })();
